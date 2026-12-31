@@ -401,8 +401,9 @@ aren't portable review data.
   Stdin (Markdown only) and explicit temporary copies get a managed source
   and sidecar in the input format without rewriting the bytes.
   [`demo`](../reference/cli.md#demo) uses the same temporary storage and
-  listener with a built-in Markdown sample and fresh review and document
-  IDs. A per-presentation lock excludes a competing server or lifecycle change.
+  listener with a built-in Markdown or HTML sample and fresh review and
+  document IDs. A per-presentation lock excludes a competing server or
+  lifecycle change.
 - **Resume.** Check the directory, regular files, and document identity, not
   the previous revision. A normal editor save can replace the source. Resume
   retains the presentation ID but issues a new live `instance`.

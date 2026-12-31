@@ -77,6 +77,27 @@ function htmlSections() {
   return sections;
 }
 
+// Offer whole paragraphs and headings, never a best-effort substring of
+// one. An entity at either edge has no mapped endpoint. Interior entities
+// and markup are preserved by the same source slicing as a drag selection.
+function htmlPassages() {
+  const passages = [];
+  for (const node of article.querySelectorAll(`p,${headingSelector}`)) {
+    if (node.querySelector(`details,p,${headingSelector}`)) continue;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let first, last;
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (!/[^\t\n\f\r ]/.test(text.data)) continue;
+      first ??= text;
+      last = text;
+    }
+    if (first?.parentElement.matches('span[data-start]') && last.parentElement.matches('span[data-start]')) {
+      passages.push({node, first, last});
+    }
+  }
+  return passages;
+}
+
 function quoteHit(thread, re, i) {
   const {anchor, original_quote} = thread;
   let index = re ? anchor.quote.search(re) : 0;
@@ -203,15 +224,15 @@ function visits(shared, notify, changed) {
 
 export function createReader({
   shared, room, navigate, active, cardFor, inspectTarget, project, projectHTMLPassage,
-  mark, passage, notify, onFilter, onMatch, onExactSource, onClearMatch, onVisits
+  mark, passage, notify, onFilter, onMatch, onExactSource, onClearMatch, onVisits, onPassage
 }) {
   const read = visits(shared, notify, () => {
     filter();
     onVisits();
   });
   const threads = new Set();
-  let view, text, pattern, revealed, reading, headings;
-  const finderDialog = room.modal(finder, () => $(headings ? '#outline' : '#search'));
+  let view, text, pattern, revealed, reading, headings, choosingPassage;
+  const finderDialog = room.modal(finder, () => $(choosingPassage ? '#comment-passage' : headings ? '#outline' : '#search'));
   let sources = [], discussions = [];
   let current = -1, limit = pageSize;
   const count = () => headings ? headings.length : sources.length + discussions.length;
@@ -246,10 +267,12 @@ export function createReader({
     const re = expression && new RegExp(expression, 'iu');
     threads.clear();
     discussions = [];
+    let unreadThreads = 0;
     for (const [i, thread] of view.threads.entries()) {
       const {id, messages} = thread;
       const card = cardFor(id);
       const fresh = read.unread(thread);
+      if (fresh) unreadThreads++;
       card.querySelector('.unread').hidden = !fresh;
       const eligible = (status.value ? status.value === thread.status : room.showResolved || thread.status === 'open') &&
         (!assignee.value || thread.assignee === assignee.value) && (!author.value || thread.author === author.value ||
@@ -289,6 +312,7 @@ export function createReader({
     if (!threads.size && view.threads.length) {
       note.textContent += restricted || re ? ' Open Search to clear filters.' : ' Show resolved threads in Settings.';
     }
+    room.setUnread(unreadThreads);
     $('#total').textContent = $('#count').textContent = threads.size;
     $('#prev').disabled = $('#next').disabled = !threads.size;
     if (finder.open && !headings) list();
@@ -432,6 +456,13 @@ export function createReader({
     finder.close();
     clearMatch();
     if (heading) {
+      if (choosingPassage) {
+        const {node, first, last} = heading;
+        const range = new Range();
+        range.setStart(first, 0);
+        range.setEnd(last, last.length);
+        return onPassage(node, range);
+      }
       const html = isHTML(view.path);
       const node = html ? heading.node : heading;
       if (html) {
@@ -456,6 +487,15 @@ export function createReader({
   function result(index) {
     const item = document.createElement('button');
     item.onclick = () => jump(index);
+    if (choosingPassage) {
+      const {node} = headings[index];
+      const title = document.createElement('strong');
+      title.textContent = `${index + 1} · ${node.tagName === 'P' ? 'Paragraph' : `Heading ${node.tagName[1]}`}`;
+      const detail = document.createElement('span');
+      detail.textContent = snippet(currentText(node).trim(), 0);
+      item.append(title, detail);
+      return item;
+    }
     if (headings) item.dataset.heading = index + 1;
     if (headings && isHTML(view.path)) {
       const {node, label, depth} = headings[index];
@@ -508,7 +548,10 @@ export function createReader({
     results.replaceChildren();
     appendPage();
     const summary = $('#find-count');
-    if (headings && isHTML(view.path)) {
+    if (choosingPassage) {
+      summary.textContent = headings.length ? 'Choose a heading or paragraph to start a private comment.' :
+        'No headings or paragraphs with exact endpoints. Select text in the document or use Search.';
+    } else if (headings && isHTML(view.path)) {
       summary.textContent = headings.length ? `${headings.length} section${headings.length === 1 ? '' : 's'}` : 'No sections in this document';
     } else if (headings) {
       summary.textContent = headings.length ? `${headings.length} headings` : 'No Markdown headings';
@@ -522,15 +565,18 @@ export function createReader({
     (same || (headings ? $('#close-finder') : query)).focus();
   }
 
-  function open(outline) {
+  function open(trigger) {
     if (!view) return;
-    headings = outline ? (isHTML(view.path) ? htmlSections() : article.querySelectorAll(headingSelector)) : null;
-    $('#finder-title').textContent = outline ? 'Outline' : 'Search';
-    $('#filters').hidden = outline;
+    choosingPassage = trigger.id === 'comment-passage';
+    if (choosingPassage) headings = htmlPassages();
+    else if (trigger.id === 'outline') headings = isHTML(view.path) ? htmlSections() : article.querySelectorAll(headingSelector);
+    else headings = null;
+    $('#finder-title').textContent = trigger.getAttribute('aria-label') || trigger.textContent;
+    $('#filters').hidden = !!headings;
     limit = pageSize;
     list();
     finderDialog.show();
-    if (outline) (results.firstElementChild || $('#close-finder')).focus();
+    if (headings) (results.firstElementChild || $('#close-finder')).focus();
     else {
       query.focus();
       query.select();
@@ -565,8 +611,8 @@ export function createReader({
     notify(onlyUnread ? 'No unread threads match the current filters.' : 'No threads match the current filters.');
   }
 
-  const search = () => open(false);
-  const outline = () => open(true);
+  const search = () => open($('#search'));
+  const outline = () => open($('#outline'));
   const nextUnread = () => step(1, true);
   $('#search').onclick = event => {
     event.currentTarget.focus();
@@ -576,6 +622,7 @@ export function createReader({
     event.currentTarget.focus();
     outline();
   };
+  $('#comment-passage').onclick = event => open(event.currentTarget);
   $('#next-unread').onclick = nextUnread;
   $('#filters').oninput = filtersChanged;
   $('#clear-filters').onclick = () => {
@@ -602,6 +649,7 @@ export function createReader({
   finder.onclose = () => {
     if (finder.open) return;
     headings = null;
+    choosingPassage = false;
     results.replaceChildren();
   };
   finder.onkeydown = event => {
@@ -625,12 +673,17 @@ export function createReader({
   return {
     search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, restoreMatch, revealWorkspaceHit, unread: read.unread,
     update(snapshot, markdown) {
+      if (finder.open && choosingPassage && $('#comment-passage').hidden) {
+        dismiss();
+        notify('This review is closed to new comments.');
+      }
       if (view?.revision !== snapshot.revision) {
         // Preserve the query and discussion identity. A source position or
         // heading number alone cannot identify a result on another revision.
         if (finder.open && headings) {
           dismiss();
-          notify(isHTML(snapshot.path) ? 'Document changed. Choose a section again.' : 'Document changed. Choose a heading again.');
+          notify(choosingPassage ? 'Document changed. Choose a passage again.' :
+            isHTML(snapshot.path) ? 'Document changed. Choose a section again.' : 'Document changed. Choose a heading again.');
         } else if (current >= 0 || (finder.open && document.activeElement.dataset.start !== undefined)) {
           if (finder.open) query.focus();
           notify('Document changed. Choose a result again.');
@@ -651,6 +704,7 @@ export function createReader({
       $('#find-count').textContent = $('#filter-note').textContent = '';
       $('#filter-note').hidden = true;
       view = text = pattern = revealed = reading = headings = null;
+      choosingPassage = false;
       threads.clear();
       sources = discussions = [];
     }

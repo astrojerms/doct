@@ -5,7 +5,7 @@ const { mkdirSync, readFileSync, realpathSync } = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test, openLive } = require('./open');
-const { button } = require('./discussion');
+const { button, useTool } = require('./discussion');
 
 // The normal fixture builds the checkout. Time an installed copy without rebuilding it.
 if (process.env.DOCT_BINARY) test.use({ binary: realpathSync(process.env.DOCT_BINARY) });
@@ -28,8 +28,8 @@ async function browserURL(server) {
 
 async function selectPassage(page, quote) {
   // Measure the painted passage, then let the mouse make the actual selection.
-  const paragraph = page.locator('#document p').first();
-  await expect(paragraph).toHaveText('Retry failed jobs after 30 seconds.');
+  const paragraph = page.locator('#document p').filter({ hasText: 'Retry failed jobs after 30 seconds.' });
+  await expect(paragraph).toBeVisible();
   const run = paragraph.locator('span[data-start]').filter({ hasText: quote });
   await run.scrollIntoViewIfNeeded();
   const { left, right, y } = await run.evaluate((span, quote) => {
@@ -48,7 +48,7 @@ async function selectPassage(page, quote) {
   expect(await page.evaluate(() => getSelection().toString())).toBe(quote);
 }
 
-test('send a first inline comment from doct demo in a clean browser', { tag: '@journey' },
+for (const html of [false, true]) test(`send a first inline comment from doct demo${html ? ' --html' : ''} in a clean browser`, { tag: '@journey' },
   async ({ page, browser, browserName, binary, workDir }) => {
     const cwd = join(workDir, 'empty'), home = join(workDir, 'home');
     for (const dir of [cwd, home]) mkdirSync(dir, { mode: 0o700 });
@@ -57,7 +57,7 @@ test('send a first inline comment from doct demo in a clean browser', { tag: '@j
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { cwd, env, timeout: 10000 }));
     const author = 'Jo', quote = '30 seconds', body = 'Why wait that long?';
     const started = performance.now();
-    const server = spawn(binary, ['demo'], { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const server = spawn(binary, html ? ['demo', '--html'] : ['demo'], { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const exited = once(server, 'exit');
     let path, source, saved, elapsed;
     try {
@@ -69,13 +69,26 @@ test('send a first inline comment from doct demo in a clean browser', { tag: '@j
       source = readFileSync(path);
       const start = source.indexOf(quote), end = start + Buffer.byteLength(quote);
       expect(start).toBeGreaterThanOrEqual(0);
-      await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(author);
+      const reviewer = page.getByRole('textbox', { name: 'Reviewer', exact: true });
+      if (html) {
+        const more = page.locator('#review-tools > summary');
+        await more.press('Enter');
+        await reviewer.fill(author);
+        await more.press('Enter');
+        await page.locator('#document summary').filter({ hasText: 'How to leave feedback' }).press('Enter');
+        await expect(page.getByText('Your question is still private.', { exact: false })).toBeVisible();
+        await useTool(page, 'Outline');
+        await button(page.locator('#results'), 'Retry policy').press('Enter');
+        const retry = page.getByRole('heading', { name: 'After a failed job' });
+        await expect(page.locator('#document section').filter({ has: retry })).toBeFocused();
+        await expect(retry).toBeInViewport();
+      } else await reviewer.fill(author);
       await selectPassage(page, quote);
       await button(page, 'Comment').click();
       await page.locator('#message').fill(body);
       await button(page, 'Queue comment').click();
       await expect(page.locator('#unsent-count')).toContainText('1 unsent');
-      await button(page, 'Preview review').click();
+      await button(page, html ? 'Review & send' : 'Preview review').click();
       const preview = page.locator('#review-preview');
       await expect(preview.locator('blockquote')).toHaveText([quote]);
       await expect(preview.locator('.review-body')).toHaveText([body]);
@@ -104,6 +117,6 @@ test('send a first inline comment from doct demo in a clean browser', { tag: '@j
     }
     expect(cli('threads', path)).toMatchObject(saved);
     expect(readFileSync(path)).toEqual(source);
-    console.log(`Automated doct demo → ${browserName} ${browser.version()} (${process.platform}/${process.arch})` +
+    console.log(`Automated doct demo${html ? ' --html' : ''} → ${browserName} ${browser.version()} (${process.platform}/${process.arch})` +
       ` → first saved inline comment: ${(elapsed / 1000).toFixed(3)}s (target <60s)`);
   });

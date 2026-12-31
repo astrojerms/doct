@@ -365,6 +365,8 @@ ${passage}
     cli('reply', ready.path, thread_id, '--revision', inspected.revision, '--guard',
       inspected.thread.controls[0].guard, '--author', 'Ada', '--body', reply);
     const thread = card(page, thread_id);
+    await expect(page.locator('#threads')).toBeHidden();
+    await button(page, 'Comments').click();
     await expect(thread).toBeVisible();
     await expect(thread.locator('.message-body')).toHaveText([body, reply]);
     expect(readFileSync(file)).toEqual(source);

@@ -27,7 +27,7 @@ without creating a file or listener.
   skills directory. `current` confirms the installed package matches this
   executable, not that the host activated it. Don't install, replace, or
   remove a skill without permission. Use `doct present` for the answer;
-  `doct demo` starts an unrelated practice review.
+  `doct demo` and `doct demo --html` start unrelated practice reviews.
   The host must be allowed to store the review and supervise a foreground
   process.
 - Explain the boundary first: the default is **open, unauthenticated loopback**.
@@ -51,8 +51,8 @@ without creating a file or listener.
   it before suggesting a typed member comment. On an older client, keep
   the source readable and use an ordinary text or whole-fence comment.
 - Use a regular `.md`, `.markdown`, `.html`, or `.htm` file (case-insensitive)
-  in a trusted local directory without links. Stdin and `doct demo` are
-  Markdown only. Source and sidecar must fit 16 MiB each;
+  in a trusted local directory without links. Stdin is Markdown only.
+  Source and sidecar must fit 16 MiB each;
   `document_id` must fit 256 bytes. Keep titles and names nonblank and
   within 4,096 UTF-8 bytes each. Don't present in place or promote into
   doct's managed sessions directory.
@@ -133,10 +133,15 @@ doct present report.html --wait --json
 Follow the readiness and handoff steps under [Present once](#present-once).
 Show the actual browser URL and, on open loopback, the terminal command as
 soon as `review.ready` arrives; don't wait for feedback or paste the report
-into chat. Ask the reviewer to select a passage, queue a comment, preview,
-and send. Handle `review.submitted` lines in cursor order, or continue from the last
-processed cursor with `doct feedback REVIEW_ID --after N --json`. Use
-one feedback consumer. If the listener stops, resume the same review.
+into chat. The browser opens the report without the discussion panel.
+Ask the reviewer to select the exact text and choose **Comment**, or
+choose **More** > **Comment on passage** to pick a whole heading or
+paragraph with the keyboard. Have them choose **Queue comment**, then
+**Review & send** and **Send review**. **Comments** opens the discussion;
+**Close comments** returns to the report. Queued work stays private until
+sent. Handle `review.submitted` lines in cursor order, or continue from
+the last processed cursor with `doct feedback REVIEW_ID --after N --json`.
+Use one feedback consumer. If the listener stops, resume the same review.
 
 Use the submitted `thread_id` to inspect and reply on that same thread,
 preferably through bound local MCP as described in

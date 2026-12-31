@@ -5,6 +5,8 @@ const cards = $('#cards');
 const compact = matchMedia('(max-width: 850px)');
 const cardFor = id => document.getElementById(`thread-${id}`);
 const toggle = $('#toggle-threads');
+const composer = $('#composer');
+const commentPassage = $('#comment-passage');
 const preferences = $('#preferences');
 const palette = $('#palette');
 const query = $('#command-query');
@@ -291,6 +293,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   const settingsDialog = modal(preferences);
   // A bookmark is a browsed position; null returns to the active passage.
   let ready = false, lastFocus, readingPosition, discussionOffset, layoutRevision;
+  let presentingHTML = false, departure;
   settings(onResolved);
 
   function closePicker(dialog) {
@@ -318,9 +321,35 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
 
   const skipToThreads = $('#skip-to-threads');
 
+  function startHTMLPresentation() {
+    presentingHTML = true;
+    document.body.classList.add('html-presentation');
+    reviewToolFocus.arrange();
+    rail.hidden = true;
+    disclosure(toggle, false, 'Comments');
+    toggle.setAttribute('aria-label', 'Comments');
+    skipToThreads.textContent = 'Skip to comments';
+  }
+
+  function setUnread(count) {
+    if (!presentingHTML || count === Number(toggle.dataset.unread || 0)) return;
+    if (count) {
+      toggle.dataset.unread = count;
+      toggle.setAttribute('aria-description', `${count} unread thread${count === 1 ? '' : 's'}`);
+    } else {
+      delete toggle.dataset.unread;
+      toggle.removeAttribute('aria-description');
+    }
+  }
+
+  function focusReviewer() {
+    if (presentingHTML) $('#review-tools').open = true;
+    $('#author').focus();
+  }
+
   function layout(revision) {
     if (revision !== layoutRevision) {
-      readingPosition = discussionOffset = undefined;
+      readingPosition = discussionOffset = departure = undefined;
       layoutRevision = revision;
     }
     ready = true;
@@ -348,7 +377,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   article.closest('.paper').addEventListener('focusin', () => { readingPosition = undefined; });
   // Remember stable IDs, not DOM nodes carrying the contents of an old view.
   rail.addEventListener('focusin', event => {
-    if (ready) lastFocus = event.target.closest('[id]').id;
+    if (ready && event.target.id !== 'close-discussion') lastFocus = event.target.closest('[id]').id;
   });
 
   function prepare(card) {
@@ -366,10 +395,18 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     };
   }
 
+  // Record the line before the margin can rewrap the document or a
+  // deliberate thread visit can open a disclosure further up.
+  function rememberDeparture() {
+    departure = {position: readingBookmark(), y: scrollY, focus: document.activeElement};
+  }
+
   function reveal(id) {
     if (rail.hidden) {
+      if (presentingHTML) rememberDeparture();
       rail.hidden = false;
-      disclosure(toggle, true, 'Hide threads');
+      disclosure(toggle, true, presentingHTML ? 'Comments' : 'Hide threads');
+      if (departure && !compact.matches) restoreReading(departure.position);
       space();
     }
     if (folded.delete(id)) fold(cardFor(id), false);
@@ -420,7 +457,24 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     return true;
   }
 
+  function closeDiscussion() {
+    if (rail.hidden) return;
+    if (!presentingHTML) reviewToolFocus.visible(toggle).focus({preventScroll: true});
+    rail.hidden = true;
+    disclosure(toggle, false, presentingHTML ? 'Comments' : 'Show threads');
+    if (!presentingHTML) return;
+    const focus = departure?.focus;
+    const target = focus && focus !== document.body && !focus.disabled && focus.getClientRects().length ? focus : toggle;
+    target.focus({preventScroll: true});
+    if (departure && !restoreReading(departure.position)) window.scrollTo(0, departure.y);
+    departure = undefined;
+  }
+
   function read() {
+    if (presentingHTML) {
+      if (!rail.hidden) closeDiscussion();
+      return article.focus({preventScroll: true});
+    }
     const position = readingPosition;
     if (compact.matches && !rail.hidden && (position !== undefined || inDiscussion())) {
       discussionOffset = -rail.getBoundingClientRect().top;
@@ -435,9 +489,11 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
       article.scrollIntoView({block: 'start'});
     }
   }
-  function discuss({restore = false, navigating = true} = {}) {
-    const composer = $('#composer');
-    const returning = (navigating || readingPosition === undefined) && rememberReading();
+  function discuss({restore = false, navigating = true, range} = {}) {
+    const returning = !presentingHTML && (navigating || readingPosition === undefined) && rememberReading();
+    // A new selection while Comments is already open replaces the old
+    // reading destination, without changing an unfinished draft on reopen.
+    if (presentingHTML && range && !rail.hidden) rememberDeparture();
     reveal();
     let target;
     if (!composer.hidden) target = $('#message');
@@ -446,6 +502,21 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
       if (previous?.matches('[tabindex], button:enabled') && previous.getClientRects().length) target = previous;
     }
     target ||= cards.querySelector('.card[aria-current]:not([hidden])') || rail;
+    if (presentingHTML && !composer.hidden) {
+      rail.scrollTop = 0;
+      if (range) {
+        // Re-measure the actual selection after the rail changed the reading
+        // width. Spend spare room on alignment, never on pushing actions out.
+        composer.style.removeProperty('--composer-space');
+        showPassage(range, false);
+        if (!compact.matches) {
+          const top = firstVisibleFragment(range)?.rect.top;
+          const box = composer.getBoundingClientRect();
+          const spare = rail.getBoundingClientRect().bottom - box.bottom - 12;
+          if (top > box.top && spare > 0) composer.style.setProperty('--composer-space', `${Math.min(top - box.top, spare)}px`);
+        }
+      }
+    }
     if (returning && !restore && composer.hidden && discussionOffset !== undefined) {
       window.scrollBy(0, rail.getBoundingClientRect().top + discussionOffset);
       const top = target.getBoundingClientRect().top;
@@ -454,6 +525,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
       return;
     }
     target.focus({preventScroll: true});
+    if (presentingHTML && target === rail) return;
     // Show the whole form when it fits, but prioritize the typing surface
     // over a long quote or warning on a short screen.
     if (!composer.hidden) composer.scrollIntoView({block: 'nearest'});
@@ -469,14 +541,20 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   readButton.onclick = read;
   discussButton.onclick = skipToThreads.onclick = () => discuss();
   toggle.onclick = () => {
-    if (rail.hidden) return discuss({restore: true});
-    reviewToolFocus.visible(toggle).focus({preventScroll: true});
-    rail.hidden = true;
-    disclosure(toggle, false, 'Show threads');
+    if (!rail.hidden) return closeDiscussion();
+    if (presentingHTML) toggle.focus({preventScroll: true});
+    discuss({restore: true});
   };
+  $('#close-discussion').onclick = closeDiscussion;
+  rail.addEventListener('keydown', event => {
+    if (!presentingHTML || event.key !== 'Escape' || event.isComposing || event.defaultPrevented ||
+        $('dialog[open]') || !$('#tools').hidden) return;
+    event.preventDefault();
+    closeDiscussion();
+  });
 
   function openPassage(id) {
-    if (compact.matches) readingPosition = null;
+    if (!presentingHTML && compact.matches) readingPosition = null;
     navigate(id, 'card');
   }
 
@@ -583,8 +661,11 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
         }));
       }
     }
-    for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled:not([hidden])')) {
-      command(item.textContent, () => item.click());
+    if (!$('#presentation').hidden) {
+      for (const item of document.querySelectorAll(':is(#preview-review, #finish-review, #jump-reply):enabled:not([hidden])')) {
+        command(item.textContent, () => item.click());
+      }
+      if (!commentPassage.hidden) command(commentPassage.textContent, () => commentPassage.click());
     }
     const card = currentCard();
     if (card) {
@@ -603,8 +684,8 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     }
     if (!$('#composer').hidden) command('Resume writing', discuss);
     command('Document', read);
-    command('Threads', discuss);
-    command(toggle.textContent, () => toggle.click());
+    if (!presentingHTML) command('Threads', discuss);
+    command(presentingHTML && !rail.hidden ? 'Close comments' : toggle.textContent, () => toggle.click());
     command('Settings', () => $('#settings').click());
     pickCommand(commandDialog);
   }
@@ -639,6 +720,17 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
 
   function clear() {
     ready = false;
+    if (presentingHTML) {
+      setUnread(0);
+      presentingHTML = false;
+      departure = undefined;
+      document.body.classList.remove('html-presentation');
+      reviewToolFocus.arrange();
+      commentPassage.hidden = true;
+      toggle.removeAttribute('aria-label');
+      skipToThreads.textContent = 'Skip to Threads';
+      composer.style.removeProperty('--composer-space');
+    }
     skipToThreads.hidden = true;
     lastFocus = readingPosition = discussionOffset = layoutRevision = undefined;
     folded.clear();
@@ -650,9 +742,11 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     disclosure(toggle, true, 'Hide threads');
   }
   return {prepare, layout, reveal, clear, marginFocus, modal, passViews, openPassage,
-    discuss: () => discuss({navigating: false}),
+    startHTMLPresentation, closeDiscussion, setUnread, focusReviewer,
+    get presentingHTML() { return presentingHTML; },
+    discuss: range => discuss({navigating: false, range}),
     align(card, target) {
-      if (compact.matches) {
+      if (!presentingHTML && compact.matches) {
         if (readingPosition === undefined) {
           if (ranges.has(card.dataset.threadId)) readingPosition = null;
           else rememberReading();

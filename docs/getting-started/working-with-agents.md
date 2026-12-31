@@ -64,8 +64,8 @@ Use a build that supports HTML presentations. The agent writes a new UTF-8
 file in the approved location and starts `doct present report.html --wait --json`.
 Open the actual `url` from `review.ready`. For an open local review, you
 can also run the `tui` command the host shares. Protected presentations
-use the browser only. HTML is file input only. Piped input and `doct demo`
-remain Markdown.
+use the browser only. Use a file for your own HTML; stdin remains Markdown.
+For a built-in practice report, [run `doct demo --html`](first-review.md#try-the-html-sample).
 
 The browser shows a passive preview: use headings, paragraphs, lists, and
 emphasis, not scripts, widgets, or authored CSS. HTML presentations don't
@@ -74,8 +74,10 @@ reviewers can see the entire HTML source**, even parts omitted from the
 preview. Don't authorize presenting or copying sensitive material that
 reviewers shouldn't see.
 
-[Queue and send a passage comment](#send-a-review) as you would for
-Markdown. If the same phrase appears twice, select the intended occurrence
+[Queue and send a passage comment](../guides/browser.md#review-an-html-presentation).
+The browser opens the document without the discussion panel. Use **Outline**
+to jump to a section and **Comments** to open the discussion when you're
+ready. If the same phrase appears twice, select the intended occurrence
 and inspect **Selection details** before sending. Feedback preserves the
 source quote, including any markup between the endpoints, the reviewed
 revision, the UTF-8 byte range, and the thread ID. The agent uses that ID

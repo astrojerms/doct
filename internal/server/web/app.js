@@ -35,6 +35,8 @@ function setupReviewTools() {
   const utilities = reviewNav.querySelector('.review-utilities');
   const secondary = reviewNav.querySelector('.review-secondary');
   const activity = $('#review-activity');
+  const outline = $('#outline');
+  const comments = $('#toggle-threads');
   const panel = reviewTools.querySelector('.bar-popover');
   const labeled = matchMedia('(max-width: 850px), (hover: none)');
   const fitted = matchMedia('(max-width: 1200px)');
@@ -98,16 +100,26 @@ function setupReviewTools() {
   }
 
   function arrange() {
-    const next = labeled.matches ? 'labeled' : fitted.matches ? 'fitted' : 'full';
+    const next = document.body.classList.contains('html-presentation') ? 'presentation' :
+      labeled.matches ? 'labeled' : fitted.matches ? 'fitted' : 'full';
     if (next === mode) return;
     mode = next;
     hideTip();
     const focus = document.activeElement;
     reviewTools.open = false;
-    reviewTools.before(utilities, secondary, activity);
     // Move the actual controls, including their state and registered handlers.
-    if (mode === 'labeled') panel.append(utilities, secondary, activity);
-    else if (mode === 'fitted') panel.append(secondary);
+    if (mode === 'presentation') {
+      reviewTools.before(outline, comments);
+      panel.append(utilities, secondary, activity);
+    } else {
+      if (outline.parentElement !== utilities) {
+        $('#search').after(outline);
+        secondary.append(comments);
+      }
+      reviewTools.before(utilities, secondary, activity);
+      if (mode === 'labeled') panel.append(utilities, secondary, activity);
+      else if (mode === 'fitted') panel.append(secondary);
+    }
     if (!reviewNav.contains(focus)) return;
     const target = visibleOpener(focus);
     if (target.getClientRects().length) target.focus({preventScroll: true});
@@ -120,7 +132,7 @@ function setupReviewTools() {
     const button = event.target.closest('button');
     if (!button) return;
     hideTip();
-    if (reviewTools.open && panel.contains(button)) {
+    if (reviewTools.open && panel.contains(button) && !button.closest('.identity')) {
       activatedTool = button;
       reviewTools.open = false;
       // Give the native dialog a visible opener without losing the chosen tool.
@@ -152,7 +164,7 @@ function setupReviewTools() {
   }, true);
 
   function utility(target) {
-    if (mode !== 'labeled') return target.closest('.review-utilities button');
+    if (mode !== 'labeled' && mode !== 'presentation') return target.closest('.review-utilities button');
   }
 
   utilities.addEventListener('pointerover', event => {
@@ -200,7 +212,7 @@ function setupReviewTools() {
         return () => resolveOpener(control);
       }
     },
-    visible: resolveOpener
+    arrange, visible: resolveOpener
   };
 }
 const reviewToolFocus = setupReviewTools();
@@ -242,7 +254,7 @@ if (!shared) {
     if (oversizedAuthor(author.value)) return;
     if (!nonblank(author.value)) {
       notify('Enter a display name before saving.');
-      return author.focus();
+      return room.focusReviewer();
     }
     try {
       localStorage.setItem(key, author.value);
@@ -480,14 +492,14 @@ function showTools(event) {
 function clearSelection() {
   const wasMoving = moving;
   moving = selected = searchHit = null;
-  if (wasMoving) artifacts.sync();
+  if (wasMoving) syncTargets();
   tools.hidden = true;
   getSelection().removeAllRanges();
 }
 
 document.onselectionchange = () => showTools();
 article.oncontextmenu = event => {
-  if (protectedReview() && (event.pointerType === 'touch' || (!event.pointerType && touchOnly.matches))) {
+  if ((protectedReview() || room.presentingHTML) && (event.pointerType === 'touch' || (!event.pointerType && touchOnly.matches))) {
     // A long press belongs to the browser's native selection handles.
     return;
   }
@@ -496,11 +508,12 @@ article.oncontextmenu = event => {
 // Keep the browser selection alive through the click, including reattachment.
 tools.onmousedown = event => event.preventDefault();
 tools.onpointerdown = event => {
-  if (protectedReview() && event.pointerType === 'touch' && event.target.closest('button')) event.preventDefault();
+  if ((protectedReview() || room.presentingHTML) && event.pointerType === 'touch' && event.target.closest('button')) event.preventDefault();
 };
 $('#dismiss').onclick = () => dismissSelection(true);
 document.onkeydown = event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !tools.hidden && !$('dialog[open]')) {
+    if (room.presentingHTML) event.preventDefault();
     dismissSelection(tools.contains(document.activeElement));
   }
 };
@@ -591,12 +604,12 @@ function restoreTarget(target, start, end, quote) {
 }
 
 // A draft owns its revision and quote independently of incoming snapshots.
-function compose(action, {replace, restored, match} = {}) {
+function compose(action, {replace, restored, match, range} = {}) {
   if (saving || !canCompose()) return;
   if (!shared && oversizedAuthor(author.value)) return;
   if (!shared && action.op !== 'edit' && !nonblank(author.value)) {
     notify('Enter an author name.');
-    return author.focus();
+    return room.focusReviewer();
   }
   if (draft && !replace) {
     notify(draft.private ? 'Queue or cancel your current draft first.' : 'Post or cancel your current draft first.');
@@ -618,9 +631,12 @@ function compose(action, {replace, restored, match} = {}) {
         artifacts.reveal({target: draft.target});
       }
     } else if (draft.op === 'comment') {
-      const range = restored ? restored.range : match ? match.range : getSelection().getRangeAt(0).cloneRange();
+      range ??= restored ? restored.range : match ? match.range : getSelection().getRangeAt(0).cloneRange();
       if (restored && range) revealSource(range);
       mark('draft', range ? [range] : []);
+      if (room.presentingHTML && !article.contains(document.activeElement)) {
+        (match?.focus || article).focus({preventScroll: true});
+      }
     } else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
       selectTarget(draft.parent, draft.id);
@@ -630,7 +646,7 @@ function compose(action, {replace, restored, match} = {}) {
     if (draft.private) presentation.changed();
     else drafts.begin(draft, restored);
   }
-  room.discuss();
+  room.discuss(range);
 }
 
 // A presentation restore runs inside the preview. Rebuild only its private
@@ -755,6 +771,7 @@ function updateComposer() {
 
 function closeComposer() {
   CSS.highlights?.delete('draft');
+  composer.style.removeProperty('--composer-space');
   const target = draft?.target;
   draft = draftMatch = null;
   if (target) markTargets();
@@ -778,10 +795,12 @@ $('#cancel').onclick = () => {
   const target = draft.id && (draft.op === 'edit' ? messageFor(draft.id) : cardFor(draft.id));
   const match = draftMatch;
   const queued = draft.private;
+  const passage = room.presentingHTML && draft.op === 'comment';
   closeComposer();
   if (queued) presentation.changed();
   else drafts.finish();
-  if (!focusMatch(match)) (target?.getClientRects().length ? target : article).focus();
+  if (passage) room.closeDiscussion();
+  if (!focusMatch(match) && !passage) (target?.getClientRects().length ? target : article).focus();
 };
 composer.onsubmit = event => {
   event.preventDefault();
@@ -789,9 +808,11 @@ composer.onsubmit = event => {
   if (!nonblank(message.value)) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
   if (draft.private) {
     if (presentation.queue(draft, message.value)) {
+      const passage = room.presentingHTML && draft.op === 'comment';
       closeComposer();
       presentation.changed();
-      $('#preview-review').focus();
+      if (passage) room.closeDiscussion();
+      else $('#preview-review').focus();
     }
     return;
   }
@@ -847,8 +868,8 @@ const messageFragment = (thread, id) => `#message?${new URLSearchParams({documen
 const room = createRoom({
   ranges, navigate: visit, active, notify, canEdit, canComment: canCompose, reviewToolFocus, nextChange: delta => rounds.step(delta),
   sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
-  showPassage(range) {
-    revealPassage(range);
+  showPassage(range, expand = true) {
+    if (expand) revealPassage(range);
     if (isHTML(view.path)) htmlPassage(range);
     else passage(range);
   },
@@ -861,7 +882,7 @@ const placement = createPlacement({
   hasRenderedText: (start, end) => Boolean(project({start, end})),
   select(target) {
     moving = target;
-    artifacts.sync();
+    syncTargets();
     showTools();
     article.focus({preventScroll: true});
     if (compact.matches) article.scrollIntoView();
@@ -883,6 +904,16 @@ function markTargets() {
 
 const reader = createReader({
   shared, room, navigate: visit, active, cardFor, inspectTarget, project, projectHTMLPassage, mark, passage, notify,
+  onPassage(node, range) {
+    if (!canChoosePassage()) return notify('Cannot start a new comment. Check the current review and any unfinished draft.');
+    const target = selection(range);
+    if (!target) return notify('Cannot use this passage. Select text with mapped endpoints instead.');
+    revealPassage(range);
+    node.tabIndex = -1;
+    node.focus({preventScroll: true});
+    htmlPassage(range);
+    compose({op: 'comment', ...target}, {range});
+  },
   onMatch(match) {
     if (searchHit) clearSelection();
     if (!match || !canCompose() || moving ||
@@ -898,6 +929,16 @@ const reader = createReader({
   onClearMatch: () => collaboration.clearExactSource(),
   onVisits: () => collaboration.visitsChanged()
 });
+
+function canChoosePassage() {
+  return room.presentingHTML && presentation?.accepting && !draft && !moving && !saving &&
+    !presentation.reselectingText && !presentation.reselectingTarget;
+}
+
+function syncTargets() {
+  artifacts.sync();
+  if (room.presentingHTML) $('#comment-passage').hidden = !canChoosePassage();
+}
 
 function filterMarks() {
   ranges.clear();
@@ -1481,7 +1522,10 @@ function focusThread(destination, suggestion) {
   warning.hidden = !!thread || !(linked || location.hash.startsWith('#thread-') || workspace?.target?.thread);
   if (!warning.hidden) {
     warning.textContent = `This ${linked ? 'message' : 'thread'} is not available in this review.`;
-    if (destination) warning.scrollIntoView({block: 'nearest'});
+    if (destination) {
+      if (room.presentingHTML) room.reveal();
+      warning.scrollIntoView({block: 'nearest'});
+    }
   }
   if (!thread) return;
   card.setAttribute('aria-current', 'true');
@@ -1492,9 +1536,10 @@ function focusThread(destination, suggestion) {
   const visitPassage = !compact.matches || destination === 'passage';
   const html = isHTML(view.path);
   // A card-only visit or following a write must not reopen a collapsed HTML passage.
+  if (room.presentingHTML) room.reveal(thread.id);
   const sourceBlock = range && (!html || visitPassage) &&
     (destination === 'follow' ? revealSource(range) : revealPassage(range));
-  room.reveal(thread.id);
+  if (!room.presentingHTML) room.reveal(thread.id);
   // The rail's card gaps depend on where the passage lands in the viewport.
   if (visitPassage) {
     if (range) {
@@ -1521,7 +1566,10 @@ function passage(range, rect = firstFragment(range)) {
   if (!rect) return;
   revealLine(range, rect);
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
-  const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
+  let bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
+  if (room.presentingHTML && compact.matches && !$('#threads').hidden) {
+    bottom = Math.min(bottom, $('#threads').getBoundingClientRect().top);
+  }
   if (rect.top < top || rect.bottom > bottom) {
     const space = Math.max(0, bottom - top - rect.height);
     window.scrollBy(0, rect.top - top - space / 3);
@@ -1625,7 +1673,7 @@ function visibleMarginTop(target) {
 function keepMarginTop(target, top) {
   if (top === undefined) return;
   const shift = target.getBoundingClientRect().top - top;
-  if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
+  if (shift) (compact.matches && !room.presentingHTML ? window : $('#threads')).scrollBy(0, shift);
 }
 
 // Saved drafts and pass records can change independently of a snapshot.
@@ -1690,6 +1738,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     (workspace && focused === $('#workspace-open'));
   if (initial) {
     if (readFailure && reviewNav.hidden) $('#threads').hidden = false;
+    if (snapshot.presentation && isHTML(snapshot.path)) room.startHTMLPresentation();
     $('#filename').hidden = reviewNav.hidden = $('main').hidden = false;
   }
   if (renamed) {
@@ -1757,7 +1806,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     presentation = createPresentation({
       signal: updates.signal, login: updates.login, request, room, notify, refresh, clearSelection, encoder, unconfirmed,
       presentationChanged: shared ? sessionChanged : presentationChanged,
-      getView: () => view, getDraft: () => draft, synced: () => synced, position, syncTargets: () => artifacts.sync(),
+      getView: () => view, getDraft: () => draft, synced: () => synced, position, syncTargets,
       restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
       sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
       navigate(id, messageID) {
@@ -2211,7 +2260,7 @@ async function readUpdates(current) {
 function oversizedAuthor(name) {
   if ((!workspace && !presentation) || (name.length <= 4096 && encoder.encode(name).length <= 4096)) return false;
   notify(presentation ? 'Use at most 4,096 bytes for the reviewer.' : 'Use at most 4,096 bytes for the workspace author.');
-  author.focus();
+  room.focusReviewer();
   return true;
 }
 
@@ -2222,13 +2271,13 @@ async function save(action) {
   if (!shared && (action.op === 'comment' || action.op === 'reply' || action.op === 'highlight')) {
     if (!nonblank(author.value)) {
       notify('Enter an author name.');
-      return author.focus();
+      return room.focusReviewer();
     }
     action.author = author.value;
   }
   if (action.author && oversizedAuthor(action.author)) return;
   saving = true;
-  artifacts.sync();
+  syncTargets();
   notify('');
   const originalSelection = selected;
   action.instance ??= view.instance;
@@ -2308,7 +2357,7 @@ async function save(action) {
             follow.focusGeneration = reviewToolFocus.generation();
           }
         }
-      } else artifacts.sync();
+      } else syncTargets();
       refresh();
     }
   }
@@ -2400,9 +2449,9 @@ function signInRequired(note, {signingOut = false, discard = false, changed = fa
     if (unconfirmed && snapshot?.actor && !samePendingScope(snapshot)) unconfirmed = null;
   }
   if (unconfirmed) {
-    note += ' To recover the unconfirmed submission, sign in with the same account and open Preview review.';
+    note += ` To recover the unconfirmed submission, sign in with the same account and open ${$('#preview-review').textContent}.`;
   } else if (protectedCommenter && !discard && !changed) {
-    note += ' To recover a protected draft, sign in with the same account and use your recovery code in Preview review.';
+    note += ` To recover a protected draft, sign in with the same account and use your recovery code in ${$('#preview-review').textContent}.`;
   }
   disconnect(signingOut);
   if (workspace ? workspace.instance : view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {

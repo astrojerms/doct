@@ -705,7 +705,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     const fields = {suggest: 'Replacement', request: 'Question', complete: 'Evidence', approve: 'Evidence'};
     if (fields[op] && !identity().trim()) {
       notify('Enter an author name.');
-      return author.focus();
+      return room.focusReviewer();
     }
     const action = {op, id: record?.id ?? thread.id, guard: thread.controls[0].guard, instance, revision, expected_document_id: document_id};
     if (!shared && fields[op]) action.author = identity();

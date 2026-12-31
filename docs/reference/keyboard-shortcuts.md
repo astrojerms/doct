@@ -16,7 +16,7 @@ To turn off single-key shortcuts, open [Settings](configuration.md#browser-setti
 | `?`, Ctrl-K, or Command-K | Open **Commands**. Choose **Resume writing** to return to an active draft. |
 | `/` | Search the source and discussion. |
 | `[` / `]` | Go to the previous / next search result. |
-| `o` | Open the Markdown outline. |
+| `o` | Open **Outline**. |
 | `j` / `k` | Visit the next / previous thread. |
 | `u` | Visit the next unread thread. |
 | `r` | Reply to the current thread if you can post a reply. |
@@ -26,6 +26,10 @@ In **Commands**, **Search**, or **Artifacts**, type to narrow the choices.
 Use Up and Down to move through choices and Enter to select one. In search,
 Down on the last result loads the next page if available. Esc dismisses a
 dialog or clears the passage selection outside a dialog.
+
+In an [HTML presentation](../guides/browser.md#review-an-html-presentation),
+choose **More** > **Comment on passage**. Use Up or Down to choose the
+heading or paragraph, then Enter to start a comment.
 
 In [**Questions**](../guides/browser.md#answer-a-design-question), use
 Tab and Shift-Tab to reach questions and actions. Press Enter on a prompt

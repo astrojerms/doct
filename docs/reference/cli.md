@@ -60,10 +60,13 @@ directory when you're done.
 
 ## Demo
 
-`doct demo [--json]` (v0.18.0 or later, Linux and macOS) starts a fresh
-[temporary presentation](presentations.md#command-guide) in the foreground.
-It uses built-in Markdown, not stdin or project files. It accepts no path,
-asset grants, or listener options and doesn't open a browser or start an
+`doct demo [--html] [--json]` starts a fresh
+[temporary presentation](presentations.md#command-guide) in the foreground
+on Linux and macOS. The default is the built-in Markdown sample (v0.18.0
+or later). Use `--html` to try the document-first browser view with an
+outline and an expandable walkthrough. Both modes use built-in sources;
+neither reads stdin or project files. The command doesn't accept paths,
+asset grants, or listener options, and doesn't open a browser or start an
 agent. **Anyone who can reach the loopback port can read and participate
 without a login.** Don't forward it.
 

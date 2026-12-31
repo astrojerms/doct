@@ -45,11 +45,13 @@ Run `doct threads plan.md --json` on the original pair to check the result.
 
 ## The demo didn't save my comment or left files behind
 
-`doct demo` requires v0.18.0 or later. If it can't start, check the
+`doct demo` requires v0.18.0 or later. For the HTML sample, check that
+`doct demo --help` lists `--html`. If the sample can't start, check the
 [presentation storage requirements](#a-presentation-wont-start-or-resume).
 
-- **Still queued:** Keep the client open. Choose **Preview review** and
-  **Send review**, or press `V` then `s` in the terminal. Quitting loses
+- **Still queued:** Keep the client open. Choose **Review & send** in the
+  HTML browser view or **Preview review** in the Markdown browser view,
+  then **Send review**. In the terminal, press `V` then `s`. Quitting loses
   unsaved work. Finishing doesn't send it.
 - **Missing after restart:** Each `demo` creates a different sample.
   Use the original ID with `doct feedback REVIEW_ID --json` to check for

@@ -336,7 +336,9 @@ raw source and, for repeated text, its
 For private queues and submitted rounds with an agent, use
 [`doct present plan.htm`](../reference/presentations.md#command-guide)
 instead of `serve`. The same source visibility and selection rules apply.
-An HTML presentation doesn't take `--asset` grants.
+In the [HTML presentation view](browser.md#review-an-html-presentation),
+use **Comments** to open the discussion when you need it. An HTML
+presentation doesn't take `--asset` grants.
 
 ## Merge sidecars with Git
 

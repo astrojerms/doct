@@ -390,12 +390,13 @@ var helpTopics = map[string]helpTopic{
 		"doct sync preview offline/plan.md plan.md --json",
 	},
 	"demo": {
-		"Start a temporary presentation of the built-in sample on Linux or macOS.\n" +
+		"Start a temporary presentation of a built-in sample on Linux or macOS.\n" +
+			"Markdown is the default. Use --html for the browser report walkthrough.\n" +
 			"No target or stdin. Anyone who can reach the loopback port can participate;\n" +
 			"don't forward it. Press Ctrl-C to stop serving.",
 		"Prints a browser URL and a terminal command. With --json, stdout contains\n" +
 			"one review.ready object followed by a newline; read it before exit.",
-		"doct demo --json",
+		"doct demo --html --json",
 	},
 	"present": {
 		"Present a local .md, .markdown, .html, or .htm file in the foreground (Linux or macOS).\n" +

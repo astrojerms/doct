@@ -29,7 +29,7 @@ Check [permissions and limits](#permissions-and-limits) and
 [version compatibility](#retention-and-compatibility) before launch.
 
 ```text
-doct demo [--json]
+doct demo [--html] [--json]
 doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr IP:PORT] [--host-activity DIR] [--wait] [--json]
 doct resume REVIEW_ID [--asset RELATIVE ...] [--addr IP:PORT] [--host-activity DIR] [--wait] [--json]
 doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
@@ -54,9 +54,10 @@ by the reviewer. The listener serves direct HTTPS. For tailnet configuration,
 certificate trust, account setup, and token handoff, see [Review a
 presentation from a phone](../guides/phone-review.md).
 
-[`demo`](cli.md#demo) (v0.18.0 or later) serves a built-in Markdown sample
-as a new temporary presentation until stopped. For your own document, use
-`present`:
+[`demo`](cli.md#demo) serves a built-in Markdown sample (v0.18.0 or later)
+or, with `--html`, a [sample HTML report](../getting-started/first-review.md#try-the-html-sample).
+It starts a new temporary presentation until stopped. For your own
+document, use `present`:
 
 | Input | Default | Alternative |
 | --- | --- | --- |

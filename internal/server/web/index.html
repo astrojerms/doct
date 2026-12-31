@@ -23,6 +23,7 @@
       <button id="workspace-open" hidden>Workspace</button>
       <bdi id="filename" hidden></bdi>
       <span id="connection" role="status">Connecting</span>
+      <span id="read-only" hidden>Read only</span>
       <div class="identity" hidden>
         <label for="author">Author</label>
         <input id="author" value="local" required autocomplete="off" spellcheck="false">
@@ -83,8 +84,14 @@
         </div>
         <button id="review-activity" aria-haspopup="dialog">Review activity</button>
         <details id="review-tools">
-          <summary>Tools <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
-          <div class="bar-popover"></div>
+          <summary><span>Tools</span> <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
+          <div class="bar-popover">
+            <button id="comment-passage" aria-haspopup="dialog" hidden>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h16v11H9l-5 4v-4H2zM7 8.5h6M10 5.5v6"/></svg>
+              Comment on passage
+            </button>
+            <button id="open-html-comparison" aria-controls="round" hidden>Comparison pass</button>
+          </div>
         </details>
       </nav>
       <div class="bar-tooltip" aria-hidden="true" hidden><span></span><kbd></kbd></div>
@@ -236,6 +243,9 @@
         </button>
         <button id="next" aria-label="Next thread" title="Next thread" disabled>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
+        </button>
+        <button id="close-discussion" aria-label="Close comments" title="Close comments">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
         </button>
       </header>
       <button id="evidence-return" hidden>Return to feedback</button>

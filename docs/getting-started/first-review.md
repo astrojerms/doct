@@ -39,6 +39,29 @@ that client until you send it. Don't reload or quit with unsent work.
 4. Press `V` to preview. Check the quote and question, then press `s` to
    send. Look for **Review sent** and press `q` to quit.
 
+## Try the HTML sample
+
+Use a build that supports `doct demo --html`. The same local-access warning
+applies: anyone who can reach the loopback port can participate. Don't
+forward it.
+
+```sh
+doct demo --html
+```
+
+1. Open the printed browser URL. The document opens without the discussion
+   panel. Expand **How to leave feedback** for the walkthrough.
+2. Open **More**, enter `Sam` in **Reviewer**, then use **Outline** to
+   jump to **Retry policy**.
+3. In “Retry failed jobs after 30 seconds.” select only **30 seconds** and
+   choose **Comment**. Type `Why wait that long?` and choose **Queue comment**.
+4. Choose **Review & send**, check the quote and question, then choose
+   **Send review**. Open **Comments** to see the thread and **Close comments**
+   to return to the document.
+
+[Check the saved comment](#check-the-saved-comment) and
+[clean up the sample](#clean-up) using the ID printed by this run.
+
 ## Check the saved comment
 
 Press Ctrl-C in the terminal running `doct demo`. Stopping the server
@@ -55,8 +78,9 @@ question. No agent is connected to answer it. To reopen this sample, run
 
 With v0.19.0 or later, try a follow-up. Choose **Reply**, type your
 message, and choose **Queue reply**. In the terminal, visit the thread
-with `]`, press `r`, type, and press Enter. [Preview and send](working-with-agents.md#send-a-review)
-as before. Look for a second submission with a reply on the same thread.
+with `]`, press `r`, type, and press Enter. Preview and send as before,
+using **Review & send** in the HTML browser view. Look for a second
+submission with a reply on the same thread.
 You can also [save one round locally](working-with-agents.md#save-a-private-round)
 before quitting. Stop the resumed server before cleanup.
 

@@ -30,6 +30,8 @@ Open the printed URL, enter your name, select **30 seconds**, and choose
 passage. Press Ctrl-C in the serving terminal to stop. The sample stays on
 disk. [Try the terminal or remove the sample](docs/getting-started/first-review.md).
 
+To try the document-first browser view, run [`doct demo --html`](docs/getting-started/first-review.md#try-the-html-sample).
+
 ## Review an existing file
 
 Run `doct tui plan.md` [offline](docs/guides/terminal.md) or

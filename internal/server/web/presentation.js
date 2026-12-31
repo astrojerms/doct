@@ -65,6 +65,95 @@ function eligible(thread) {
     thread.controls[0].id === thread.id && !!thread.controls[0].guard;
 }
 
+// Dock the existing controls, including their handlers and live regions.
+// On logout the account must be reachable even if the review nav disappears.
+function readerHeader(readOnly) {
+  const more = $('#review-tools');
+  const label = more.querySelector('summary span');
+  const panel = more.querySelector('.bar-popover');
+  const heading = $('.review-heading');
+  const progress = $('.review-progress');
+  const turn = $('.review-turn');
+  const host = $('#host-status');
+  const jump = $('#jump-reply');
+  const back = $('#evidence-return');
+  const count = $('#unsent-count');
+  const permissions = $('#permissions');
+  const help = $('#review-help');
+  const queueHelp = $('#queue-help');
+  const originalHelp = queueHelp.textContent;
+  const originalPreview = preview.textContent;
+  const originalLabel = label.textContent;
+  const title = $('#review-title');
+  const filename = $('#filename');
+  const account = $('#account');
+  const identity = $('.identity');
+  const comparison = $('#round');
+  const comparisonAction = $('#open-html-comparison');
+  const comparisonSummary = comparison.querySelector('summary');
+  const returnFromComparison = () => {
+    if (!comparison.open && (document.activeElement === document.body || comparison.contains(document.activeElement))) {
+      more.querySelector('summary').focus({preventScroll: true});
+    }
+  };
+  comparisonAction.hidden = false;
+  comparisonAction.onclick = () => {
+    comparison.open = true;
+    comparisonSummary.focus();
+  };
+  comparison.addEventListener('toggle', returnFromComparison);
+
+  label.textContent = 'More';
+  preview.textContent = 'Review & send';
+  queueHelp.textContent = 'Select text, choose Comment on passage in More, or reply to a thread. You can also send a note on its own.';
+  $('#read-only').hidden = !readOnly;
+  filename.before(title);
+  heading.prepend(filename);
+  $('#comment-passage').after(jump);
+  $('#evidence-source').after(back);
+  panel.append(identity, account, permissions, heading, help, finish);
+
+  return {
+    update({pending, queued, finished, showProgress, showHost}) {
+      count.hidden = !queued;
+      if (pending !== (preview.parentElement === count.parentElement)) {
+        if (document.activeElement === preview) more.querySelector('summary').focus({preventScroll: true});
+        if (pending) count.after(preview);
+        else jump.after(preview);
+      }
+      if (showProgress !== (progress.parentElement === count.parentElement)) {
+        if (showProgress) count.before(progress);
+        else heading.after(progress);
+      }
+      $('#review-state').hidden = showProgress && !finished;
+      if (showHost !== (host.parentElement === turn)) {
+        if (showHost) turn.prepend(host);
+        else help.before(host);
+      }
+    },
+    clear() {
+      label.textContent = originalLabel;
+      preview.textContent = originalPreview;
+      queueHelp.textContent = originalHelp;
+      $('#read-only').hidden = true;
+      comparisonAction.hidden = true;
+      comparisonAction.onclick = null;
+      comparison.removeEventListener('toggle', returnFromComparison);
+      $('#review-state').hidden = false;
+      $('#connection').before(filename);
+      $('#review-nav').before(identity, account);
+      heading.prepend(title);
+      count.before(heading, progress);
+      count.after(preview, finish);
+      turn.prepend(host);
+      $('.reply-updates').append(jump);
+      $('.rail-heading').after(back);
+      $('.bar').after(help);
+      $('#notice').before(permissions);
+    }
+  };
+}
+
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
 export function createPresentation({signal, login, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced, unconfirmed,
@@ -73,6 +162,8 @@ export function createPresentation({signal, login, request, room, notify, refres
   const {review_id, title, author: presenter, submission_key, reviewer_id, can_finish} = presentation;
   const canSubmit = !actor || actor.role === 'commenter';
   const canFinish = !actor || (canSubmit && can_finish);
+  const header = document.body.classList.contains('html-presentation') ? readerHeader(!canSubmit) : null;
+  const previewName = preview.textContent;
   const modal = room.modal(dialog);
   const alerts = replyAlerts({getView, navigate, synced, signal, refresh});
   const items = [];
@@ -341,7 +432,7 @@ export function createPresentation({signal, login, request, room, notify, refres
   function queue(draft, body) {
     if (!accepting() || !valid(draft)) return false;
     if (full()) {
-      notify('A review can have up to 100 comments and replies. Remove one in Preview review first.');
+      notify(`A review can have up to 100 comments and replies. Remove one in ${previewName} first.`);
       return false;
     }
     add(contribution(draft, body));
@@ -702,21 +793,26 @@ export function createPresentation({signal, login, request, room, notify, refres
     const count = $('#unsent-count');
     count.textContent = `${items.length} unsent`;
     count.classList.toggle('pending', pending);
+    header?.update({
+      pending, queued: items.length > 0, finished,
+      showProgress: !!(pending || finished || result || vault || unavailable || signal.aborted),
+      showHost: synced() && !!(view.presentation.host || result)
+    });
     finish.disabled = !canFinish || finished || pending || !synced() || locked;
     $('#review-help').textContent = (!canSubmit ? 'You can read this presentation and its discussion.' :
       selecting ? `Replacing comment ${items.indexOf(selecting) + 1}. ` +
         (selecting.target ? 'Choose a new target in Artifacts or on the drawing.' :
-          'Select text and choose Use selection, or search and choose Use match.') + ' Preview review cancels reselection.' :
+          'Select text and choose Use selection, or search and choose Use match.') + ` ${previewName} cancels reselection.` :
       finished ? 'No more submissions. Copy any unsent work before leaving.' + (actor ? '' : ' New replies are shared immediately.') :
-      'Queue comments and replies privately. ' + (vault ? 'Check local recovery in Preview review.' :
-        actor ? 'Protect your draft in Preview review to recover it after signing in again or reloading.' :
-          'Reloading or closing loses this draft unless you protect it in Preview review.')) +
+      'Queue comments and replies privately. ' + (vault ? `Check local recovery in ${previewName}.` :
+        actor ? `Protect your draft in ${previewName} to recover it after signing in again or reloading.` :
+          `Reloading or closing loses this draft unless you protect it in ${previewName}.`)) +
       (actor ? '' : ' Highlights and other thread changes are shared immediately.');
     $('#hint').hidden = !canSubmit || (!!actor && finished);
-    $('#hint').textContent = finished ? 'Select text to highlight a passage.' : 'Queue comments privately, then open Preview review to send them together.';
+    $('#hint').textContent = finished ? 'Select text to highlight a passage.' : `Queue comments privately, then open ${previewName} to send them together.`;
     storageStatus();
     if (!dialog.open && !opening) return;
-    $('#preview-title').textContent = finishing ? 'Finish review?' : 'Preview review';
+    $('#preview-title').textContent = finishing ? 'Finish review?' : previewName;
     close.textContent = finishing && !intent ? 'Cancel' : 'Close';
     close.disabled = !!operation && operation.label !== 'Restoring…';
     $('#review-batch').hidden = finishing || !!suspended;
@@ -771,7 +867,7 @@ export function createPresentation({signal, login, request, room, notify, refres
     if (!canSubmit || (end && !canFinish) || (actor && !current())) return;
     if (!nonblank(reviewer) || encoder.encode(reviewer).length > 4096) {
       notify('Enter a reviewer name of at most 4,096 bytes.');
-      return author.focus();
+      return room.focusReviewer();
     }
     stopInspecting();
     selecting = null;
@@ -1049,6 +1145,7 @@ export function createPresentation({signal, login, request, room, notify, refres
       $('#jump-reply').onclick = null;
       preview.hidden = finish.hidden = send.hidden = confirm.hidden = retry.hidden = true;
       $('#presentation').hidden = $('#review-help').hidden = true;
+      header?.clear();
       $('.identity label').textContent = 'Author';
       $('#highlight').textContent = 'Highlight';
       $('#hint').textContent = 'Select text in the document to leave a comment or highlight a passage.';

@@ -5,7 +5,7 @@ const { writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test: base, openLive } = require('./open');
-const { button, card, expand } = require('./discussion');
+const { button, card, expand, useTool } = require('./discussion');
 
 const test = base.extend({
   presentation: async ({ binary, workDir }, use) => {
@@ -72,11 +72,20 @@ async function join(page, ready, reviewer = 'Jo') {
   await openLive(page, ready.url);
   await expect(page.locator('#review-title')).toContainText(ready.title);
   await expect(page.locator('#presenter')).toContainText(ready.author);
-  await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(reviewer);
+  const field = page.getByRole('textbox', { name: 'Reviewer', exact: true });
+  if (await field.isVisible()) await field.fill(reviewer);
+  else {
+    const more = page.locator('#review-tools > summary');
+    await more.press('Enter');
+    await field.fill(reviewer);
+    await more.press('Enter');
+  }
 }
 
 async function inspect(page) {
-  await button(page, 'Preview review').press('Enter');
+  if (await page.locator('body').evaluate(el => el.classList.contains('html-presentation'))) {
+    await useTool(page, 'Review & send');
+  } else await button(page, 'Preview review').press('Enter');
   await expect(preview(page)).toBeVisible();
 }
 

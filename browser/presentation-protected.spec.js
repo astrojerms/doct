@@ -76,7 +76,156 @@ const test = base.extend({
 
 test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 
-for (const mode of ['loopback', 'protected HTTPS', 'protected HTTPS without CSS Highlights']) test(`navigate a passive HTML outline and re-open exact feedback over ${mode} @journey`, async ({ page, protectedReview }) => {
+async function openComments(page, input = 'touch') {
+  const comments = page.locator('#toggle-threads');
+  if (await comments.getAttribute('aria-expanded') !== 'true') {
+    if (input === 'keyboard') await comments.press('Enter');
+    else await comments.tap();
+  }
+}
+
+test('review an exact HTML paragraph by keyboard, then return to reading after a reply @journey', async ({ page, protectedReview }, info) => {
+  const { start, next, cli, path } = protectedReview;
+  const quote = 'The <strong>worker</strong> owns the retry.';
+  const paragraph = `<p>${quote}</p>`;
+  const spacer = '<p>Keep the recovery step in the journal.</p>'.repeat(22);
+  const content = `<h1>Recovery field guide</h1>${paragraph}${spacer}` +
+    `<details><summary>Interrupted work</summary>${paragraph}</details>${spacer}`;
+  await page.setViewportSize({ width: 1240, height: 820 });
+  const ready = await start(null, { content });
+  await gotoReview(page, ready.url);
+  await expect(page.locator('#connection')).toHaveText('Live');
+  const report = page.getByRole('article', { name: 'Document' });
+  const heading = report.getByRole('heading', { name: 'Recovery field guide' });
+  const details = report.locator('details');
+  const target = details.locator('p');
+  const comments = page.locator('#toggle-threads');
+  const close = page.locator('#close-discussion');
+  await expect(heading).toBeInViewport();
+  await expect(page.locator('#threads')).toBeHidden();
+  await expect(comments).toHaveAttribute('aria-expanded', 'false');
+  await page.screenshot({ path: info.outputPath('html-reader-desktop.png') });
+
+  await useTool(page, 'Comment on passage');
+  const matches = page.locator('#results button').filter({ hasText: 'The worker owns the retry.' });
+  await expect(matches).toHaveCount(2);
+  await matches.last().press('Enter');
+  await expect(details).toHaveJSProperty('open', true);
+  await expect(message(page)).toBeFocused();
+  await expect(target).toBeInViewport();
+  await expect(page.locator('#composer blockquote')).toHaveJSProperty('textContent', quote);
+  const body = 'Is this still true after the lease expires?';
+  await message(page).fill(body);
+  await page.screenshot({ path: info.outputPath('html-reader-composer.png') });
+  await button(page, 'Queue comment').press('Enter');
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+  await useTool(page, 'Review & send');
+  const receipt = await submit(page);
+  const [id] = receipt.thread_ids;
+  const offset = Buffer.from(content).lastIndexOf(quote);
+  expect(await next()).toMatchObject({
+    event: 'review.submitted', revision: ready.revision,
+    comments: [{ thread_id: id, quote, start: offset, end: offset + Buffer.byteLength(quote), body }],
+  });
+
+  if (await close.isVisible()) await close.press('Enter');
+  await report.focus();
+  await expect(report).toBeFocused();
+  const reading = await page.evaluate(() => scrollY);
+  const inspected = cli('thread', path, id);
+  const reply = 'The next owner takes over after the lease expires.';
+  cli('reply', path, id, '--revision', inspected.revision, '--guard', inspected.thread.controls[0].guard,
+    '--author', 'Agent', '--body', reply);
+  await expect(comments).toHaveAttribute('data-unread', '1');
+  await expect(page.locator('#threads')).toBeHidden();
+  await expect(report).toBeFocused();
+  expect(await page.evaluate(() => scrollY)).toBe(reading);
+  await comments.press('Enter');
+  await expect(card(page, id).locator('.message-body')).toHaveText([body, reply]);
+  await close.press('Enter');
+  await expect(page.locator('#threads')).toBeHidden();
+  await expect(comments).toBeFocused();
+});
+
+test('a protected HTML reader opens on the document without enabled comment actions @journey', async ({ page, protectedReview }, info) => {
+  const jo = user('Jo', 'reader');
+  const ready = await protectedReview.start([jo], { wait: false, content:
+    '<h1>Recovery field guide</h1><nav data-doct-outline><a href="#retry">Retry policy</a></nav>' +
+    '<aside>Check the lease before retrying.</aside>' +
+    '<details id="retry"><summary>Interrupted work</summary><p>Look up the previous write.</p></details>' });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const report = page.getByRole('article', { name: 'Document' });
+  await expect(report.getByRole('heading', { name: 'Recovery field guide' })).toBeInViewport();
+  await expect(page.locator('#threads')).toBeHidden();
+  await expect(page.locator('#preview-review')).toBeHidden();
+  await expect(page.locator('#comment-passage')).toBeHidden();
+  await expect(page.locator('#finish-review')).toBeHidden();
+  await expect(page.locator('#round')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.screenshot({ path: info.outputPath('html-reader-protected.png') });
+
+  await useTool(page, 'Comparison pass', 'touch');
+  await expect(page.getByRole('region', { name: 'Review pass' })).toBeVisible();
+  await page.locator('#round > summary').press('Enter');
+  await expect(page.locator('#review-tools > summary')).toBeFocused();
+
+  await useTool(page, 'Outline', 'touch');
+  await button(page.locator('#results'), 'Retry policy').tap();
+  await expect(report.locator('details')).toHaveJSProperty('open', true);
+  await expect(report.getByText('Look up the previous write.')).toBeInViewport();
+  await expect(page.locator('#threads')).toBeHidden();
+});
+
+for (const [width, height] of [[360, 400], [1024, 500]]) test(`close a long protected HTML discussion from a short touch viewport at ${width}×${height} @journey`, async ({ page, protectedReview }) => {
+  const { start, cli, path } = protectedReview;
+  const jo = user('Jo', 'reader');
+  const quote = 'Confirm the lease.';
+  const spacer = '<p>Record the recovery checkpoint before retrying.</p>'.repeat(22);
+  const ready = await start([jo], { wait: false, content:
+    `<h1>Recovery field guide</h1>${spacer}<p>${quote}</p>${spacer}` });
+  const body = 'Check who owns the retry before starting another write.\n\n'.repeat(20).trim();
+  const { thread } = cli('comment', path, '--quote', quote, '--author', 'Agent', '--body', body);
+
+  await page.setViewportSize({ width, height });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+
+  const passage = page.getByRole('article', { name: 'Document' }).getByText(quote, { exact: true });
+  await passage.scrollIntoViewIfNeeded();
+  const reading = await page.evaluate(() => scrollY);
+  expect(reading).toBeGreaterThan(400);
+  await passage.tap();
+
+  const rail = page.locator('#threads');
+  await expect(rail).toBeVisible();
+  await expect(card(page, thread.id).locator('.message-body')).toContainText('Check who owns the retry');
+  // Move the document as well, so closing must restore rather than merely preserve its offset.
+  await page.evaluate(() => window.scrollBy(0, 300));
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(reading);
+
+  const offset = await rail.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(offset).toBeGreaterThan(400);
+
+  // Locator taps can scroll Close comments into view, hiding this regression.
+  const { x, y, hit } = await button(rail, 'Close comments').evaluate(el => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    const x = Math.round(left + width / 2);
+    const y = Math.round(top + height / 2);
+    return { x, y, hit: el.contains(document.elementFromPoint(x, y)) };
+  });
+  expect(hit).toBe(true);
+  await page.touchscreen.tap(x, y);
+  await expect(rail).toBeHidden();
+  await expect.poll(() => page.evaluate(start => Math.abs(scrollY - start), reading)).toBeLessThanOrEqual(1);
+  await expect(passage).toBeInViewport();
+});
+
+for (const mode of ['loopback', 'protected HTTPS', 'protected HTTPS without CSS Highlights']) test(`navigate a passive HTML outline and re-open exact feedback over ${mode} @journey`, async ({ page, protectedReview }, info) => {
   const https = mode !== 'loopback';
   const withoutHighlights = mode.endsWith('without CSS Highlights');
   if (withoutHighlights) {
@@ -116,7 +265,10 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
   if (https) await signIn(page, jo);
   else {
     await expect(page.locator('#connection')).toHaveText('Live');
+    const more = page.locator('#review-tools > summary');
+    await more.press('Enter');
     await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(jo.name);
+    await more.press('Enter');
   }
   const report = page.getByRole('article', { name: 'Document' });
   const primary = report.locator('details').first();
@@ -237,9 +389,19 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
     await button(page, 'Comment').click();
   }
   const body = 'How does the retry identify its previous write?';
+  if (https) {
+    await expect(message(page)).toBeFocused();
+    await expect.poll(() => target.evaluate(paragraph => {
+      const { top, bottom } = paragraph.getBoundingClientRect();
+      const header = document.querySelector('.bar').getBoundingClientRect().bottom;
+      const sheet = document.querySelector('#threads').getBoundingClientRect();
+      return top >= header && bottom <= sheet.top && sheet.bottom <= innerHeight + 1;
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath('html-reader-phone-composer.png') });
+  }
   await message(page).fill(body);
   await activate(button(page, 'Queue comment'));
-  await activate(button(page, 'Preview review'));
+  await useTool(page, 'Review & send', input);
   await expect(items(page).locator('blockquote')).toHaveText([quote]);
   expect(cli('feedback', ready.review_id).events).toEqual([]);
   const acknowledgment = page.waitForResponse('**/api/review');
@@ -266,6 +428,7 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
   await expect(thread.locator('.message-body')).toHaveText([body, reply]);
   await expect(primary).toHaveJSProperty('open', false);
   await expect(nested).toHaveJSProperty('open', true);
+  await openComments(page, input);
   await activate(thread.getByRole('link', { name: '#1', exact: true }));
   await expect(primary).toHaveJSProperty('open', true);
   await expect(nested).toHaveJSProperty('open', true);
@@ -275,6 +438,7 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
   writeFileSync(path, source.replace('Interrupted work', 'Failure walkthrough'));
   await expect(thread.locator('.placement')).toHaveText('ambiguous');
   await expect(nested).toHaveJSProperty('open', false);
+  await openComments(page, input);
   await activate(thread.getByRole('link', { name: '#1', exact: true }));
   await expect(nested).toHaveJSProperty('open', false);
   await expect(thread.locator('.message-body')).toHaveText([body, reply]);
@@ -304,6 +468,7 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
   await page.keyboard.press('Enter');
   await expect(primary).toHaveJSProperty('open', true);
 
+  await openComments(page, input);
   await activate(summaryThread.getByRole('link', { name: '#2', exact: true }));
   const marker = button(page, 'Open thread #2');
   await expect(marker).toBeInViewport();
@@ -374,6 +539,7 @@ test(`restore ${rendered ? 'rendered' : 'source-only'} HTML search after inspect
   await expect(evidence.locator('mark')).toHaveText(quote);
   await button(page, 'Comment on match').tap();
 
+  await openComments(page);
   await button(feedback, 'Show reported range').tap();
   await expect(report.locator('details')).toHaveJSProperty('open', true);
   await expect(exact).toBeInViewport({ ratio: 1 });
@@ -452,6 +618,7 @@ test('reveal the first rendered text in a wide HTML table from Search and report
   const feedback = threadCard.locator(`[data-message-id="${addressed.thread.messages.at(-1).id}"]`);
   const parentPassage = report.locator('details').first();
   await expect(parentPassage).toHaveJSProperty('open', false);
+  await openComments(page);
   await button(feedback, 'Show reported range').tap();
   await expect.poll(position).toEqual({ clippedRight: false, inside: true, scrolled: true });
   await expect(button(page, 'Show exact source')).toBeInViewport({ ratio: 1 });
@@ -485,7 +652,7 @@ test('reopen the exact repeated HTML passage and place its marker on rendered te
   const body = 'When is it safe to retry?';
   await message(page).fill(body);
   await button(page, 'Queue comment').tap();
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expect(items(page).locator('blockquote')).toHaveJSProperty('textContent', quote);
   const acknowledgment = page.waitForResponse('**/api/review');
   await button(preview(page), 'Send review').tap();
@@ -501,6 +668,7 @@ test('reopen the exact repeated HTML passage and place its marker on rendered te
   const thread = card(page, id);
   const jump = thread.getByRole('link', { name: '#1', exact: true });
   await expect(thread.locator('.placement')).toHaveText('attached');
+  await openComments(page);
   await jump.tap();
   await expect(second).toHaveJSProperty('open', true);
   await second.locator('summary').tap();
@@ -516,6 +684,7 @@ test('reopen the exact repeated HTML passage and place its marker on rendered te
   await expect(second).toHaveJSProperty('open', false);
   await expect(marker).toBeHidden();
 
+  await openComments(page);
   await jump.tap();
   await expect(first).toHaveJSProperty('open', false);
   await expect(second).toHaveJSProperty('open', true);
@@ -585,7 +754,7 @@ async function protectDraft(page) {
 }
 
 async function unlockDraft(page, code) {
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expand(preview(page), 'Local recovery');
   await page.locator('#recovery-input').fill(code);
   await button(preview(page), 'Restore draft').tap();
@@ -631,7 +800,7 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
   const presenceFirst = loss === 'presence-first expiry';
   const refusal = loss === 'temporary document refusal';
   if (presenceFirst) await joinPresence(page);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expect(items(page).locator('.review-body')).toHaveText(body);
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 
@@ -688,7 +857,7 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
     await expect(page.locator('body')).not.toContainText(body);
     if (presenceFirst || refusal) await page.unroute(documentEndpoint);
     await signIn(page, jo);
-    await button(page, 'Preview review').tap();
+    await useTool(page, 'Review & send', 'touch');
     await expect(items(page).locator('.review-body')).toHaveCount(0);
     await expect(button(preview(page), 'Retry submission')).toBeHidden();
     await button(preview(page), 'Restore unconfirmed submission').tap();
@@ -727,7 +896,7 @@ async function signInUnavailable(page, actor, status) {
   expect(response.status()).toBe(200);
   expect((await refused).status()).toBe(status);
   await expectReviewCleared(page);
-  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#account')).not.toHaveAttribute('hidden', '');
   return response;
 }
 
@@ -745,7 +914,7 @@ test(`hide unsent work while the document is unavailable: ${transition} @journey
   const composition = 'Still typing this question';
   const cover = 'Private introduction';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await coverNote(page, cover);
   if (transition === 'protected draft') await protectDraft(page);
   await page.keyboard.press('Escape');
@@ -757,7 +926,7 @@ test(`hide unsent work while the document is unavailable: ${transition} @journey
   expect(await (await refusal).headerValue('Doct-Reviewer-ID')).toBeTruthy();
   const retry = button(page, 'Retry');
   await expect(retry).toBeVisible();
-  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#account')).not.toHaveAttribute('hidden', '');
   await expect(page.locator('#document')).not.toContainText('Queue report');
   await expect(page.locator('#name')).toBeEmpty();
   await expect(preview(page)).toBeHidden();
@@ -772,7 +941,7 @@ test(`hide unsent work while the document is unavailable: ${transition} @journey
     await expect(page.locator('#connection')).toHaveText('Live');
     await expect(message(page)).toHaveValue(composition);
     await expect(button(page, 'Queue comment')).toBeEnabled();
-    await button(page, 'Preview review').tap();
+    await useTool(page, 'Review & send', 'touch');
     await expect(items(page).locator('.review-body')).toHaveText(body);
     await expect(note(page)).toHaveValue(cover);
     await expect(button(preview(page), 'Send review')).toBeDisabled();
@@ -795,7 +964,7 @@ test(`hide unsent work while the document is unavailable: ${transition} @journey
     renameSync(`${path}.saved`, path);
     await signIn(page, jo);
     await expect(message(page)).toHaveValue('');
-    await button(page, 'Preview review').tap();
+    await useTool(page, 'Review & send', 'touch');
     await expectEmptyPreview(page, jo);
     await expect(note(page)).toHaveValue('');
   }
@@ -811,7 +980,7 @@ test('a presence renewal hides an editable draft before the document refusal arr
   await gotoReview(page, ready.url);
   await signIn(page, jo);
   await joinPresence(page);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await coverNote(page, 'Still writing when the lease renewed');
   let sends = 0;
   page.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
@@ -843,7 +1012,7 @@ test('a presence renewal hides an editable draft before the document refusal arr
   await page.evaluate(() => window.releaseDocuments());
   await page.clock.resume();
   await expect(page.locator('#connection')).toHaveText('Live');
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expect(note(page)).toHaveValue('Still writing when the lease renewed');
   await expect(note(page)).toBeEditable();
   expect(sends).toBe(0);
@@ -858,7 +1027,7 @@ test(`an authenticated refusal before posting leaves the draft editable, never p
   await pausePolling(page);
   await gotoReview(page, ready.url);
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   const code = recovery === 'with Protect draft' && await protectDraft(page);
   // With the autosave timer paused, Send must flush this latest edit.
   await coverNote(page, 'Check this revision');
@@ -890,7 +1059,7 @@ test(`an authenticated refusal before posting leaves the draft editable, never p
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await page.clock.resume();
   await expect(page.locator('#connection')).toHaveText('Live');
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expect(note(page)).toHaveValue('Check this revision');
   await expect(note(page)).toBeEditable();
   await expect(button(preview(page), 'Send review')).toBeEnabled();
@@ -912,7 +1081,7 @@ test(`a presence refusal interrupts the pending checkpoint ${stage} @journey`, a
   await gotoReview(page, ready.url);
   await signIn(page, jo);
   await joinPresence(page);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   const body = 'Editable until the request starts';
   await coverNote(page, body);
   const code = await protectDraft(page);
@@ -1012,7 +1181,7 @@ test(`a presence refusal interrupts the pending checkpoint ${stage} @journey`, a
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await page.clock.resume();
   await expect(page.locator('#connection')).toHaveText('Live');
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expect(note(page)).toHaveValue(body);
   await expect(note(page)).toBeEditable();
   if (competing) {
@@ -1033,7 +1202,7 @@ test('a restored encrypted send stays frozen when its retry preflight loses the 
   await pausePolling(page);
   await gotoReview(page, ready.url);
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await coverNote(page, 'Already delivered');
   const code = await protectDraft(page);
   let sends = 0;
@@ -1087,7 +1256,7 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
   await signIn(page, jo);
   const body = 'Private until the source returns';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   const missing = page.waitForResponse(res => res.url().endsWith('/api/document') && res.status() === 404);
   await page.route('**/api/review', route => {
     // Let the preflight succeed and freeze the operation before losing the source.
@@ -1100,7 +1269,7 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
   await expect(preview(page)).toBeHidden();
   await expect(page.locator('body')).not.toContainText(body);
   await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
-  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#account')).not.toHaveAttribute('hidden', '');
 
   const crossTab = action.endsWith('another tab');
   const login = crossTab ? await context.newPage() : page;
@@ -1126,7 +1295,7 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
     const cookies = await context.cookies(ready.url);
     expect(cookies).toHaveLength(1);
     const revoked = page.waitForResponse('**/api/logout');
-    await button(page, 'Sign out').tap();
+    await useTool(page, 'Sign out', 'touch');
     expect((await revoked).status()).toBe(200);
     await expectSignedOut(page);
     expect(await context.cookies(ready.url)).toHaveLength(0);
@@ -1141,7 +1310,7 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
     await expectSignedOut(page);
   }
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   const restore = button(preview(page), 'Restore unconfirmed submission');
   await expect(items(page).locator('.review-body')).toHaveCount(0);
   await expect(button(preview(page), 'Retry submission')).toBeHidden();
@@ -1195,7 +1364,7 @@ test(`discard a pending send ${state} when another tab switches accounts and bac
   await signIn(page, jo);
   const body = 'Do not restore after an intervening login';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
 
   const documentEndpoint = '**/api/document';
   const blocked = Promise.withResolvers();
@@ -1240,7 +1409,7 @@ test(`discard a pending send ${state} when another tab switches accounts and bac
 
   renameSync(`${path}.saved`, path);
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expectEmptyPreview(page, jo);
   await expect(page.locator('body')).not.toContainText(body);
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
@@ -1263,7 +1432,7 @@ test(`discard a quarantined send on account switch after resume ${restored ? 'af
   await signIn(page, jo);
   const body = 'This send belongs to the original login';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
 
   const attempts = [];
   await page.route('**/api/review', async route => {
@@ -1281,7 +1450,7 @@ test(`discard a quarantined send on account switch after resume ${restored ? 'af
   await resume(ready);
   if (restored) {
     await signIn(page, jo);
-    await button(page, 'Preview review').tap();
+    await useTool(page, 'Review & send', 'touch');
     await expect(items(page).locator('.review-body')).toHaveCount(0);
     await button(preview(page), 'Restore unconfirmed submission').tap();
     await expect(items(page).locator('.review-body')).toHaveText(body);
@@ -1301,7 +1470,7 @@ test(`discard a quarantined send on account switch after resume ${restored ? 'af
   await expect(other.locator('body')).not.toContainText(body);
 
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expectEmptyPreview(page, jo);
   await expect(page.locator('body')).not.toContainText(body);
   expect(attempts).toHaveLength(restored ? 2 : 1);
@@ -1325,7 +1494,7 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
 
   async function prepare() {
     await queueWorker(page, body);
-    await button(page, 'Preview review').tap();
+    await useTool(page, 'Review & send', 'touch');
     await page.route('**/api/review', async route => {
       if (older) await context.clearCookies(); // The real refresh quarantines this send on 401.
       await route.abort();
@@ -1350,7 +1519,7 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
       // Verify this listener for the original send, restore it and lose the
       // login again. Sam's real notice won't arrive until the next resume.
       await signIn(page, jo);
-      await button(page, 'Preview review').tap();
+      await useTool(page, 'Review & send', 'touch');
       await button(preview(page), 'Restore unconfirmed submission').tap();
       await expect(items(page).locator('.review-body')).toHaveText(body);
       await page.route('**/api/review', async route => {
@@ -1365,7 +1534,7 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
   }
   await signIn(page, jo);
   if (older) {
-    await button(page, 'Preview review').tap();
+    await useTool(page, 'Review & send', 'touch');
     const restore = button(preview(page), 'Restore unconfirmed submission');
     await expect(restore).toBeVisible();
     if (state.startsWith('restored send')) {
@@ -1374,7 +1543,7 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
     }
     await page.evaluate(() => window.deliverLogin());
     await expect(page.locator('#connection')).toHaveText('Live');
-    if (!await preview(page).isVisible()) await button(page, 'Preview review').tap();
+    if (!await preview(page).isVisible()) await useTool(page, 'Review & send', 'touch');
     await expectEmptyPreview(page, jo);
     expect(cli('feedback', ready.review_id).events).toEqual([]);
     return;
@@ -1402,7 +1571,7 @@ test('clear a pending send at the verified resume limit even without Web Locks @
   await signIn(page, jo);
   const body = 'Never recover without the full verified history';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await page.route('**/api/review', async route => {
     await context.clearCookies();
     await route.abort();
@@ -1424,7 +1593,7 @@ test('clear a pending send at the verified resume limit even without Web Locks @
   await expect(page.locator('#session-note')).toContainText('Ask the host to check feedback');
   await expectReviewCleared(page);
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expectEmptyPreview(page, jo);
   await expect(page.locator('body')).not.toContainText(body);
   expect(protectedReview.cli('feedback', ready.review_id).events).toEqual([]);
@@ -1439,7 +1608,7 @@ test(`a peer login discards an older send but not a ${stage} sign-in @journey`, 
   await gotoReview(page, ready.url);
   await signIn(page, jo);
   await queueWorker(page, 'Do not recover this send after a switch');
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await page.route('**/api/review', async route => {
     await context.clearCookies();
     await route.abort();
@@ -1476,7 +1645,7 @@ test(`a peer login discards an older send but not a ${stage} sign-in @journey`, 
   await (await posted.promise).continue();
   expect(await (await signedIn).headerValue('Doct-Login-Order')).toBe('3');
   await expect(page.locator('#connection')).toHaveText('Live');
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await expectEmptyPreview(page, jo);
   expect(protectedReview.cli('feedback', ready.review_id).events).toEqual([]);
 });
@@ -1523,7 +1692,7 @@ test('order overlapping form sign-ins through a delayed login response and cooki
   // The delayed notice really does predate Jo's send. It must not erase it.
   const comment = 'Prepared only after the second cookie took effect';
   await queueWorker(page, comment);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   await page.route('**/api/review', route => route.abort(), { times: 1 });
   await button(preview(page), 'Send review').tap();
   await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
@@ -1553,7 +1722,7 @@ test(`signing out during a dispatched login revokes its cookie without showing t
   await button(page, 'Sign in').tap();
   const login = await posted.promise;
   const revoked = page.waitForResponse('**/api/logout');
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
   await login.continue();
   expect((await revoked).status()).toBe(200);
   await expect.poll(() => observer.evaluate(() => window.handledLogins)).toBe(1);
@@ -1595,7 +1764,7 @@ test(`signing out across tabs: ${scenario} @journey`, async ({ page, context, pr
 
   const initiator = fromQueue ? page : other;
   const revoked = initiator.waitForResponse('**/api/logout');
-  await button(initiator, 'Sign out').tap();
+  await useTool(initiator, 'Sign out', 'touch');
   await expect(initiator.locator('#session-note')).toHaveText('Signing out…');
   if (!fromQueue && !missed) await expect(page.locator('#session-note')).toContainText('sign-out in another tab');
   expect(await context.cookies(ready.url)).toHaveLength(0);
@@ -1618,7 +1787,7 @@ test(`signing out across tabs: ${scenario} @journey`, async ({ page, context, pr
 async function expectSignOutRequest(page) {
   await expectReviewCleared(page);
   await expect(page.locator('#session-note')).toContainText('Check that tab for confirmation');
-  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#account')).not.toHaveAttribute('hidden', '');
 }
 
 test('a peer clears private work without claiming a failed sign-out succeeded @journey', async ({ page, context, protectedReview }) => {
@@ -1632,7 +1801,7 @@ test('a peer clears private work without claiming a failed sign-out succeeded @j
   await queueWorker(peer, 'Remove this work on request');
   const held = Promise.withResolvers();
   await page.route('**/api/logout', route => held.resolve(route));
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
   const logout = await held.promise;
   await expectSignOutRequest(peer);
   await expect(items(peer)).toHaveCount(0);
@@ -1640,7 +1809,7 @@ test('a peer clears private work without claiming a failed sign-out succeeded @j
   await expect(button(page, 'Retry sign out')).toBeVisible();
   await expectSignOutRequest(peer);
   expect(await peer.evaluate(async () => (await fetch('/api/document')).status)).toBe(200);
-  await button(peer, 'Sign out').tap();
+  await useTool(peer, 'Sign out', 'touch');
   await expectSignedOut(peer);
   expect(await peer.evaluate(async () => (await fetch('/api/document')).status)).toBe(401);
 });
@@ -1660,7 +1829,7 @@ test('a guarded sign-out does not claim success or revoke a replacement login @j
   await button(other, 'Sign in').tap();
   const held = await first.promise;
   const guarded = page.waitForResponse('**/api/logout');
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
   await expect(page.locator('#document')).toBeEmpty();
   await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
   await held.continue();
@@ -1669,7 +1838,7 @@ test('a guarded sign-out does not claim success or revoke a replacement login @j
   await expect(page.locator('#session-note')).toContainText('active session changed');
   await expectSignOutRequest(other);
   expect(await page.evaluate(async () => (await (await fetch('/api/document')).json()).actor.name)).toBe(jo.name);
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
   await expectSignedOut(page);
   expect(await page.evaluate(async () => (await fetch('/api/document')).status)).toBe(401);
 });
@@ -1704,7 +1873,7 @@ test(`handle a pending send across tabs after ${change} @journey`, async ({ page
   }
   const body = 'Private pending content across tabs';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   let sends = 0;
   page.on('request', req => {
     if (req.url().endsWith('/api/review')) sends++;
@@ -1720,7 +1889,7 @@ test(`handle a pending send across tabs after ${change} @journey`, async ({ page
   const documentEndpoint = '**/api/document';
   await page.route(documentEndpoint, route => route.abort());
   if (loggedOut) {
-    await button(other, 'Sign out').tap();
+    await useTool(other, 'Sign out', 'touch');
     await expect(tokenField(other)).toBeEnabled();
   }
   await signIn(other, switched ? sam : jo);
@@ -1738,7 +1907,7 @@ test(`handle a pending send across tabs after ${change} @journey`, async ({ page
 
   await expect(preview(page)).toBeHidden();
   await expect(page.locator('body')).not.toContainText(body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   const restore = button(preview(page), 'Restore unconfirmed submission');
   const retry = button(preview(page), 'Retry submission');
   await expect(items(page).locator('.review-body')).toHaveCount(0);
@@ -1773,17 +1942,17 @@ test('offer explicit draft restore only to the same authenticated account and fi
   await signIn(page, jo);
   const body = 'Unpublished phone draft';
   await queueWorker(page, body);
-  await button(page, 'Preview review').tap();
+  await useTool(page, 'Review & send', 'touch');
   const secret = await protectDraft(page);
   await page.keyboard.press('Escape');
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
   await expect(tokenField(page)).toBeVisible();
 
   await signIn(page, reader);
-  await expect(button(page, 'Preview review')).toBeHidden();
+  await expect(button(page, 'Review & send')).toBeHidden();
   await expect(button(page, 'Finish review')).toBeHidden();
   await expect(page.locator('body')).not.toContainText(body);
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
   await signIn(page, jo);
   await unlockDraft(page, secret);
   const rebind = button(preview(page), 'Use this session');
@@ -1792,10 +1961,10 @@ test('offer explicit draft restore only to the same authenticated account and fi
   await expect(items(page).locator('.review-body')).toHaveText(body);
   await submit(page);
   expect(await next()).toMatchObject({ event: 'review.submitted', author: jo.name, cursor: 1 });
-  await button(page, 'Sign out').tap();
+  await useTool(page, 'Sign out', 'touch');
 
   await signIn(page, finisher);
-  await button(page, 'Finish review').tap();
+  await useTool(page, 'Finish review', 'touch');
   await submit(page, true);
   expect(await next()).toMatchObject({ event: 'review.finished', author: finisher.name, cursor: 2 });
   expect(cli('feedback', ready.review_id)).toMatchObject({ finished: true, cursor: 2 });

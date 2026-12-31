@@ -365,10 +365,67 @@ ${passage}
     cli('reply', ready.path, thread_id, '--revision', inspected.revision, '--guard',
       inspected.thread.controls[0].guard, '--author', 'Ada', '--body', reply);
     const thread = card(page, thread_id);
+    await expect(page.locator('#threads')).toBeHidden();
+    await button(page, 'Comments').click();
     await expect(thread).toBeVisible();
     await expect(thread.locator('.message-body')).toHaveText([body, reply]);
     expect(readFileSync(file)).toEqual(source);
     expect(external).toEqual([]);
+  });
+
+test('choose an exact current HTML passage in Compare and send it for the new revision', { tag: '@journey' },
+  async ({ page, presentation, workDir }) => {
+    const { present, cli } = presentation;
+    const file = joinPath(workDir, 'compare.html');
+    const quote = 'Café: use the new queue <em>today</em>.';
+    const updated = Buffer.from(`<h1>Résumé</h1>\n<p>${quote}</p>\n<p>Keep the journal.</p>\n`);
+    const ready = await present(updated.toString().replace('the new queue', 'the old queue'), { file });
+    await join(page, ready);
+    await useTool(page, 'Comparison pass');
+    await button(page, 'Mark reviewed').press('Enter');
+    await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+    writeFileSync(file, updated);
+    const paragraph = page.locator('#document p').filter({ hasText: 'Café:' });
+    await expect(paragraph).toHaveText('Café: use the new queue today.');
+    await button(page, 'Compare').press('Enter');
+    await expect(paragraph.locator('[data-ghost="changed"] del')).toHaveText('old');
+
+    // A native selection across that decoration still cannot start a comment.
+    await paragraph.evaluate(node => {
+      const runs = node.querySelectorAll('span[data-start]');
+      const range = new Range();
+      range.setStart(runs[0].firstChild, 0);
+      const last = runs[runs.length - 1].firstChild;
+      range.setEnd(last, last.length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await expect(page.locator('#guidance')).toBeVisible();
+    await expect(page.locator('#guidance')).toContainText('Cannot use this selection');
+    await expect(button(page, 'Comment')).toBeHidden();
+
+    await useTool(page, 'Comment on passage');
+    const picker = page.getByRole('dialog', { name: 'Comment on passage' });
+    await picker.getByRole('button', { name: /Paragraph Café: use the new queue today\./ }).press('Enter');
+    await expect(message(page)).toBeFocused();
+    await expect(page.locator('#composer blockquote')).toHaveText(quote);
+    const body = 'Does the new queue need a migration?';
+    await message(page).fill(body);
+    await button(page, 'Queue comment').press('Enter');
+    await inspect(page);
+    await expect(items(page).locator('blockquote')).toHaveText(quote);
+
+    const receipt = await submit(page);
+    const revision = 'sha256:' + createHash('sha256').update(updated).digest('hex');
+    const start = updated.indexOf(quote);
+    expect(cli('feedback', ready.review_id)).toMatchObject({
+      review_id: ready.review_id, document_id: ready.document_id, cursor: 1, events: [{
+        event: 'review.submitted', revision, submission_id: receipt.submission_id, comments: [{
+          thread_id: receipt.thread_ids[0], quote, start, end: start + Buffer.byteLength(quote), body, stale: false,
+        }],
+      }],
+    });
   });
 
 test('send UTF-8 and CRLF evidence, then review a later revision with a private follow-up', { tag: '@journey' }, async ({ page, context, presentation }) => {

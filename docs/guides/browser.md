@@ -2,9 +2,9 @@
 
 Select a passage, post a question, and watch replies appear beside the
 text. If someone sent you a review URL, open it and [post a comment](#post-a-comment).
-If the URL came from `doct demo`, `doct present`, or `doct resume`,
-[queue and send comments and replies together](../getting-started/working-with-agents.md#send-a-review)
-instead. In an open presentation, choose **Reply**, then **Queue reply**.
+If the URL is for an HTML presentation, [read and comment on the report](#review-an-html-presentation).
+For a Markdown presentation, [queue and send comments and replies together](../getting-started/working-with-agents.md#send-a-review).
+In an open presentation, choose **Reply**, then **Queue reply**.
 To resume after a reload, [protect that draft first](../getting-started/working-with-agents.md#save-a-private-round).
 
 ## Start a local review
@@ -61,6 +61,29 @@ check your name and audience, and choose **Join presence**. Only people who
 opt in on this document see one another. Names in an open session are
 unverified. Choose **Leave presence** to keep reviewing without appearing
 on the list.
+
+## Review an HTML presentation
+
+An HTML presentation opens with the report in view and the discussion
+closed. Use **Outline** to jump to a section. **Comments** indicates unread
+feedback without opening the discussion or moving you away from the text.
+
+1. In an open review, find **Reviewer** under **More** and enter your name.
+   Protected presentations use your signed-in account.
+2. To comment on exact words, select them and choose **Comment**. To comment
+   on a whole heading or paragraph with the keyboard, choose **More** >
+   **Comment on passage**, use Up or Down to choose the passage, and press
+   Enter.
+3. Check the quote, type your comment, and choose **Queue comment**. Nothing
+   is shared yet. If the quote is repeated or spans inline markup, check
+   **Selection details** in the next step.
+4. Choose **Review & send** to inspect your queued feedback, then **Send
+   review** to share it.
+5. To follow replies, choose **Comments** and open the thread. Use **Close
+   comments** to return to your reading position.
+
+If you have reader access only, you can read the report and discussion but
+can't comment. To practice without a file, [try the HTML sample](../getting-started/first-review.md#try-the-html-sample).
 
 ## Follow a thread
 

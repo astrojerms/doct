@@ -110,6 +110,9 @@ func (a Action) collaborate(file *review.File, source []byte, revision string, a
 	if err != nil {
 		return nil, false, err
 	}
+	if err := access.CheckTargetCompatibility(t.Target); err != nil {
+		return nil, false, err
+	}
 
 	switch a.Op {
 	case "address":

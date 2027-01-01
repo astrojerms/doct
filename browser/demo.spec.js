@@ -85,6 +85,11 @@ for (const html of [false, true]) test(`send a first inline comment from doct de
         const timeline = page.getByRole('img', { name: 'Retry timeline: failure, wait thirty seconds, then retry' });
         await expect(timeline).toBeVisible();
         await expect.poll(() => timeline.evaluate(el => el.naturalWidth)).toBe(480);
+        await button(page, 'Comment on figure').press('Enter');
+        const composer = page.locator('#composer');
+        await expect(composer.locator('blockquote')).toContainText('data-doct-artifact="retry-timeline"');
+        await button(composer, 'Cancel').press('Enter');
+        await expect(composer).toBeHidden();
       } else await reviewer.fill(author);
       await selectPassage(page, quote);
       await button(page, 'Comment').click();

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -230,6 +232,78 @@ func TestRemoteTechnicalArtifactNegotiation(t *testing.T) {
 	}
 }
 
+func TestRemoteHTMLArtifactNegotiation(t *testing.T) {
+	const prefix = "<p>é</p>\r\n"
+	const snippet = `<pre data-doct-artifact="cmd"><code>go test</code></pre>`
+	path := filepath.Join(t.TempDir(), "guide.html")
+	if err := os.WriteFile(path, []byte(prefix+snippet), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := artifact.Target{Kind: "artifact", Artifact: artifact.Ref{Kind: "html-code", Key: "id:cmd"}}
+	contribute(t, path, Action{Op: "comment", Author: "Ada", Body: "Whole command", Target: target,
+		Revision: local.Revision, ExpectedDocumentID: &local.DocumentID}, review.Access{})
+	current, err := LocalView(path)
+	if err != nil || len(current.Artifacts) != 1 || len(current.Threads) != 1 {
+		t.Fatalf("missing local HTML artifact or discussion: %+v, %v", current, err)
+	}
+	current.Instance = rand.Text()
+	legacy := current
+	legacy.Artifacts, legacy.Threads = nil, []Thread{}
+	incomplete := legacy
+	incomplete.Threads = current.Threads
+	forged := current
+	forged.Artifacts = slices.Clone(current.Artifacts)
+	forged.Artifacts[0].End--
+	for _, tc := range []struct {
+		name     string
+		headers  []string
+		view     View
+		accepted bool
+	}{
+		{"legacy HTML", nil, legacy, true},
+		{"negotiated HTML", []string{"1"}, current, true},
+		{"inventory without capability", nil, current, false},
+		{"thread without capability", nil, incomplete, false},
+		{"missing negotiated inventory", []string{"1"}, legacy, false},
+		{"forged negotiated range", []string{"1"}, forged, false},
+		{"duplicate negotiation", []string{"1", "1"}, current, false},
+		{"invalid negotiation", []string{"2"}, current, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if !slices.Equal(r.Header.Values(HTMLArtifactsHeader), []string{"1"}) || r.Header.Get("Doct-View") != "source" {
+					t.Error("HTML artifact capability was not requested")
+				}
+				w.Header().Set(TechnicalArtifactsHeader, "1")
+				for _, version := range tc.headers {
+					w.Header().Add(HTMLArtifactsHeader, version)
+				}
+				json.NewEncoder(w).Encode(tc.view)
+			})
+			got, err := ReadThreads(t.Context(), url, ThreadFilter{SourceOnly: true})
+			if !tc.accepted {
+				if err == nil || got.Markdown != "" || got.Artifacts != nil {
+					t.Fatalf("disclosed unverifiable HTML: %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.Markdown != prefix+snippet || len(got.Artifacts) != len(tc.view.Artifacts) {
+				t.Fatalf("lost authorized HTML: %+v, %v", got, err)
+			}
+			if len(got.Artifacts) != 0 {
+				e := got.Artifacts[0]
+				if e.Target != target || e.Start != len(prefix) || e.End != len(prefix+snippet) {
+					t.Fatalf("incorrect verified range: %+v", e)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkspaceRejectsListenerImageAuthority(t *testing.T) {
 	v, a, _ := postedRegion(t)
 	url := presentedServer(t, func(w http.ResponseWriter, req *http.Request) {
@@ -265,6 +339,9 @@ func TestRemoteArtifactIntentCannotBeInferredOrSubstituted(t *testing.T) {
 			t.Error("refreshed missing or stale guards")
 			w.WriteHeader(400)
 			return
+		}
+		if !slices.Equal(req.Header.Values(HTMLArtifactsHeader), []string{"1"}) {
+			t.Error("immediate action didn't negotiate HTML artifacts")
 		}
 		var got Action
 		if json.NewDecoder(req.Body).Decode(&got) != nil || got.Target != a.Target || got.ExpectedDocumentID == nil || *got.ExpectedDocumentID != "" || got.Instance != a.Instance || got.Revision != a.Revision || got.Start != nil || got.Quote != "" {

@@ -71,3 +71,31 @@
 @media (max-width: 480px) {
   #region-form [role=group] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Native object actions sit outside the source element and its text runs. */
+#document [data-doct-html-artifact-start]:has(+ .html-artifact-actions:not([hidden])) { margin-block-end: .35em; }
+.html-artifact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block-end: .85em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.html-artifact-actions button { min-block-size: 32px; background: transparent; }
+.html-artifact-actions button:hover { background: var(--tint); }
+#document [data-doct-html-artifact-start]:is(.artifact-mark, .artifact-draft) {
+  outline: 2px solid var(--target-stroke);
+  outline-offset: 2px;
+}
+#document [data-doct-html-artifact-start]:is(.artifact-active, :focus-visible) { outline: 3px solid var(--green); outline-offset: 2px; }
+
+@media (max-width: 850px), (pointer: coarse) {
+  .html-artifact-actions button, .show-html-artifact { min-block-size: 44px; }
+}
+@media (forced-colors: active) {
+  #document [data-doct-html-artifact-start]:is(.artifact-mark, .artifact-draft, :focus-visible) { outline-color: Highlight; }
+}
+@media print {
+  .html-artifact-actions { display: none; }
+}

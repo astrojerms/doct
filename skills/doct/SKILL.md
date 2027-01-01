@@ -119,14 +119,22 @@ and a useful figure caption; use basic shapes and paths, generic font names,
 and solid strokes. For local PNG, JPEG, and passive SVG, use an exact
 document-relative `src` with `alt` and pass `--asset RELATIVE` only with
 authorization. Use `data-doct-layout="wide"` on a figure, `"callout"` on an
-aside, or `"columns"` on a section. HTML supports passage comments, not
-structured targets or design answers.
+aside, or `"columns"` on a section. HTML doesn't support design answers.
 
 **Live reviewers can read the entire original source**, including content
 not shown in the preview. Don't include private interview notes, identifying
 details, hidden content, or other sensitive material unless the user has
 authorized sharing it with this audience. Don't copy a sensitive existing
 report or edit a source file without separate authorization.
+
+To make a whole figure, table, or code block reviewable, give the `<figure>`,
+`<table>`, or `<pre>` a unique `data-doct-artifact` name, such as `worker-slots`.
+Start the name with a letter or `_`, then use only letters, digits, `_`, and
+`-`, up to 64 ASCII characters total. Keep the same name when moving or
+revising the same object. Don't reuse it for a different object. A missing,
+duplicate, or incompatible name leaves the discussion unplaced. Use the
+comment action beside the object, and **Show target** on an attached thread
+to return to it. SVG nodes and image regions aren't separate HTML targets.
 
 In the approved directory, run the foreground command:
 
@@ -152,9 +160,10 @@ preferably through bound local MCP as described in
 [Handle each event safely](#handle-each-event-safely). Verify the exact
 HTML source `quote`, UTF-8 byte range, reviewed `revision`, and current
 placement. These offsets refer to the original HTML bytes, not rendered
-text; inline tags can be part of the quote. Outline entries, author IDs,
-and disclosure state never determine placement or grant access. HTML has
-no inferred Markdown headings in feedback; section fields can be absent
+text; inline tags can be part of the quote. Outline entries, ordinary HTML
+IDs, and disclosure state never determine placement or grant access. For whole
+objects, inspect the complete typed target as well as the original evidence.
+HTML has no inferred Markdown headings in feedback; section fields can be absent
 even when the browser has an outline. Never guess a repeated, detached,
 or ambiguous selection. Posting a reply doesn't change the report.
 

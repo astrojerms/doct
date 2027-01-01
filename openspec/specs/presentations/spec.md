@@ -475,7 +475,7 @@ The `present --wait` and `resume --wait` streams, `doct feedback` and local `--r
 
 ### Requirement: Review passive HTML with exact passage feedback
 
-HTML presentations SHALL use the passive preview and expose exact source to authorized live readers. Do not run authored code or widgets, apply authored CSS, fetch external resources, admit structured HTML targets, or permit HTTP source writes. Retain private queue, explicit send, discussion and finish in both open review clients; protected browser actions follow the signed-in role. CLI and bound MCP SHALL preserve the exact range, quote, revision and thread ID without guessing placement.
+HTML presentations SHALL use the passive preview and expose exact source to authorized live readers. Do not run authored code or widgets, apply authored CSS, fetch external resources, or permit HTTP source writes. Retain private queue, explicit send, discussion and finish in both open review clients; protected browser actions follow the signed-in role. CLI and bound MCP SHALL preserve the exact range, quote, revision and thread ID without guessing placement.
 
 #### Scenario: Discuss the second occurrence across inline formatting
 
@@ -591,6 +591,30 @@ The browser SHALL show an HTML presentation in a document-first layout. The docu
 - **THEN** Comments indicates unread feedback without opening the discussion or moving focus or scroll
 - **AND** the reviewer can open the thread and return to the same passage and focus context
 - **AND** connection loss is visible and does not silently submit or discard a draft
+
+### Requirement: Discuss whole objects in an HTML presentation
+
+Doct SHALL admit whole visible figures, tables, and preformatted code with a unique valid `data-doct-artifact` ID as revision-bound objects. Authorized commenters SHALL be able to review them by touch and keyboard without affecting passage comments. Drafts SHALL stay private until sent. CLI feedback and bound MCP SHALL preserve kind, ID, quote, UTF-8 range, revision, and thread ID. This contract excludes SVG members, image regions, and authored code execution.
+
+#### Scenario: Send a comment on the worker figure
+
+- **GIVEN** a protected HTML report with a uniquely named figure in a disclosure
+- **WHEN** a commenter queues a whole-figure comment using touch or keyboard and sends the review
+- **THEN** the host receives the exact figure source, kind, ID, byte range and revision, and the thread is available through browser and agent tools
+- **AND** Show target expands the disclosure and returns to the figure
+
+#### Scenario: Move a figure, then duplicate its ID
+
+- **GIVEN** a discussion on a uniquely named figure
+- **WHEN** the author moves that compatible figure to another location
+- **THEN** the thread points at the new location without rewriting the original evidence
+- **AND** an absent, incompatible, or duplicate ID leaves the same thread visible without a current target
+
+#### Scenario: Keep older readers from guessing a whole object
+
+- **WHEN** an older reader opens a review with a visible whole HTML object discussion
+- **THEN** it does not interpret or change that discussion as an ordinary text thread
+- **AND** creating or reading an ordinary HTML text discussion alone does not require the newer review format
 
 ### Requirement: Try the HTML presentation without a source file
 

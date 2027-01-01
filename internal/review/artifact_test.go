@@ -216,6 +216,51 @@ func technicalReviewEvidence(t *testing.T, doc document.Snapshot) (whole, member
 	return
 }
 
+func TestHTMLArtifactVersionRetainsOriginalEvidence(t *testing.T) {
+	const quote = `<figure data-doct-artifact="wire"><figcaption>Sketch</figcaption></figure>`
+	const prefix = "<p>Préface</p>\r\n"
+	doc := document.Snapshot{Path: "guide.html", Markdown: []byte(prefix + quote)}
+	target := artifact.Target{Kind: "artifact", Artifact: artifact.Ref{Kind: "html-figure", Key: "id:wire"}}
+	a, err := artifact.Build(doc.Path, doc.Markdown, nil).Select(target, doc.Revision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := NewFile()
+	th, err := f.AddTarget(a, target, "Ada", "This figure")
+	if err != nil || f.Version != 10 {
+		t.Fatalf("whole HTML artifact requires version 10: %d, %v", f.Version, err)
+	}
+	id := th.ID
+	checkOlder := func() {
+		t.Helper()
+		old := f
+		old.Version = 9
+		wire, err := json.Marshal(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeShared(wire); err == nil || !strings.Contains(err.Error(), "requires version 10") {
+			t.Fatalf("older format did not refuse HTML artifact evidence: %v", err)
+		}
+	}
+	checkOlder()
+	localChange(t, &f, "delete-thread", f.Controls(th, Access{})[0], "")
+	checkOlder()
+
+	saved := reloadDiscussion(t, f)
+	if err := saved.ValidateSource(doc.Path, doc.Markdown); err != nil {
+		t.Fatal(err)
+	}
+	o := saved.history(id).Saved
+	if o == nil || o.Target != target || o.Anchor.Start != len(prefix) || o.OriginalQuote != quote || o.Anchor.Quote != quote {
+		t.Fatalf("lost the original HTML selection in recovery history: %+v", o)
+	}
+	o.Anchor.Start--
+	if err := saved.ValidateSource(doc.Path, doc.Markdown); err == nil {
+		t.Fatal("accepted an offset that disagrees with the original source")
+	}
+}
+
 func TestTechnicalSelectionUpgradesOnlyOnWriteAndSurvivesPurge(t *testing.T) {
 	doc := document.Snapshot{Path: "plan.md", Markdown: []byte(richFence)}
 	f := NewFile()

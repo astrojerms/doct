@@ -89,7 +89,11 @@ function prepareArtifacts(article) {
       hosts.set(`${start}:${member.dataset.element}`, member);
     }
   }
+  for (const block of article.querySelectorAll('[data-doct-html-artifact-start]')) {
+    hosts.set(`html:${block.dataset.doctHtmlArtifactStart}`, block);
+  }
   return (start, index, kind) => {
+    if (kind?.startsWith('html-')) return hosts.get(`html:${start}`);
     if (kind === 'image') return hosts.get(`image:${start}`);
     return hosts.get(index == null ? String(start) : `${start}:${index}`);
   };

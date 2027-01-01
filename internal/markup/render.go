@@ -20,7 +20,8 @@ import (
 // span[data-start], giving their byte offset in the unmodified source.
 func Render(path string, source []byte) string {
 	if !markdown.IsDocument(path) {
-		return renderHTML(source, nil)
+		var f fragment
+		return f.render(source, readOutline(source))
 	}
 	return markdown.Render(source)
 }
@@ -28,27 +29,41 @@ func Render(path string, source []byte) string {
 // Rich adds offline previews for the browser and reading copies.
 func Rich(path string, source []byte, images asset.Set) string {
 	if !markdown.IsDocument(path) {
-		return renderHTML(source, &htmlPreviews{images: images})
+		outline := readOutline(source)
+		f := fragment{previews: &htmlPreviews{images: images}, artifactStarts: htmlArtifactStarts(source, outline)}
+		return f.render(source, outline)
 	}
 	return markdown.Rich(source, images)
 }
 
-func renderHTML(source []byte, previews *htmlPreviews) string {
-	var f fragment
-	outline := readOutline(source)
-	for t := range htmlTokens(source, nil, previews != nil) {
-		if len(outline.menus) > 0 && t.start >= outline.menus[0].start {
-			if t.start == outline.menus[0].end {
-				outline.menus = outline.menus[1:]
+func (f *fragment) render(source []byte, outline htmlOutline) string {
+	f.walk(source, &outline)
+	f.closeTo(0)
+	outline.write(&f.out)
+	return f.out.String()
+}
+
+func (f *fragment) walk(source []byte, outline *htmlOutline) {
+	menus := outline.menus
+	for t := range htmlTokens(source, nil, f.previews != nil, f.scan) {
+		if f.scan != nil && !f.scan.complete {
+			break
+		}
+		if len(menus) > 0 && t.start >= menus[0].start {
+			if t.start == menus[0].end {
+				menus = menus[1:]
 				f.end("p")
 			}
 			continue
 		}
 		if t.text != nil {
-			if !f.tableFrame() && !f.columnIndent(t.text) {
+			if f.scan == nil && !f.tableFrame() && !f.columnIndent(t.text) {
 				f.text(t.start, t.text)
 			}
 			continue
+		}
+		if f.scan != nil {
+			f.scan.token(t)
 		}
 		// Even blocks we unwrap can end a paragraph, both before the
 		// block and at the end of its contents.
@@ -60,17 +75,14 @@ func renderHTML(source []byte, previews *htmlPreviews) string {
 		}
 		if t.end {
 			f.end(t.tag)
-		} else if previews != nil && (t.tag == "img" || t.svgEnd != 0) {
+		} else if f.previews != nil && (t.tag == "img" || t.svgEnd != 0) {
 			if !f.tableFrame() {
-				previews.write(&f.out, t, source)
+				f.previews.write(&f.out, t, source)
 			}
 		} else {
-			f.start(t, &outline)
+			f.start(t, outline)
 		}
 	}
-	f.closeTo(0)
-	outline.write(&f.out)
-	return f.out.String()
 }
 
 type htmlToken struct {
@@ -82,15 +94,17 @@ type htmlToken struct {
 	menu  bool
 	href  string
 
-	svgEnd int // exclusive end of a complete, unskipped SVG candidate
-	src    string
-	alt    string
-	layout string // fixed doct-owned class, never an author-supplied value
+	svgEnd       int // exclusive end of a complete, unskipped SVG candidate
+	src          string
+	alt          string
+	layout       string // fixed doct-owned class, never an author-supplied value
+	artifactName string
+	artifactEnd  int // zero unless this is a complete literal artifact end tag
 }
 
 // Use the same token boundaries and exclusions for navigation and rendering.
 // When collecting IDs, even unsupported elements can make a claim ambiguous.
-func htmlTokens(source []byte, ids map[string]int, visuals bool) iter.Seq[htmlToken] {
+func htmlTokens(source []byte, ids map[string]int, visuals bool, scan *htmlArtifactScan) iter.Seq[htmlToken] {
 	return func(yield func(htmlToken) bool) {
 		body := bytes.TrimPrefix(source, []byte("\ufeff"))
 		pos := len(source) - len(body)
@@ -117,6 +131,12 @@ func htmlTokens(source []byte, ids map[string]int, visuals bool) iter.Seq[htmlTo
 				a := atom.Lookup(name)
 				t.tag = a.String()
 				t.end = kind == html.EndTagToken
+				if scan != nil {
+					scan.tag(&t, kind, raw, pos)
+					if !scan.complete {
+						return
+					}
+				}
 				var annotationHTML bool
 				inSkip := len(skipped.stack) != 0
 				visualAttrs := visuals && !inSkip && (a == atom.Img || a == atom.Aside || a == atom.Section || a == atom.Figure)
@@ -306,8 +326,11 @@ func htmlIntegrationPoint(parent, tag atom.Atom, annotationHTML bool) bool {
 // Rebuild just the supported structure, never copying an author attribute or
 // letting an unmatched tag close a container belonging to the host page.
 type fragment struct {
-	out  strings.Builder
-	open []htmlFrame
+	out            strings.Builder
+	open           []htmlFrame
+	previews       *htmlPreviews
+	scan           *htmlArtifactScan
+	artifactStarts map[int]struct{}
 }
 
 type htmlFrame struct {
@@ -316,6 +339,11 @@ type htmlFrame struct {
 }
 
 func (f *fragment) closeTo(n int) {
+	if f.scan != nil {
+		f.scan.closeTo(n)
+		f.open = f.open[:n]
+		return
+	}
 	for len(f.open) > n {
 		i := len(f.open) - 1
 		f.out.WriteString("</")
@@ -421,8 +449,19 @@ func (f *fragment) start(t htmlToken, outline *htmlOutline) {
 	if len(f.open) >= 128 {
 		return
 	}
+	if f.scan != nil {
+		f.scan.start(t, len(f.open))
+	} else {
+		f.writeStart(t, outline, structural)
+	}
+	if tag != "br" && tag != "hr" {
+		f.open = append(f.open, htmlFrame{tag: tag, columns: t.layout == "doct-html-columns"})
+	}
+}
+
+func (f *fragment) writeStart(t htmlToken, outline *htmlOutline, structural bool) {
 	f.out.WriteByte('<')
-	f.out.WriteString(tag)
+	f.out.WriteString(t.tag)
 	if structural {
 		outline.writeTarget(&f.out, t.start)
 	}
@@ -431,7 +470,12 @@ func (f *fragment) start(t htmlToken, outline *htmlOutline) {
 		f.out.WriteString(t.layout)
 		f.out.WriteByte('"')
 	}
-	if tag == "details" {
+	if _, ok := f.artifactStarts[t.start]; ok {
+		f.out.WriteString(` data-doct-html-artifact-start="`)
+		f.out.WriteString(strconv.Itoa(t.start))
+		f.out.WriteByte('"')
+	}
+	if t.tag == "details" {
 		f.out.WriteString(` data-doct-disclosure="`)
 		f.out.WriteString(strconv.Itoa(t.start))
 		f.out.WriteByte('"')
@@ -440,9 +484,6 @@ func (f *fragment) start(t htmlToken, outline *htmlOutline) {
 		}
 	}
 	f.out.WriteByte('>')
-	if tag != "br" && tag != "hr" {
-		f.open = append(f.open, htmlFrame{tag: tag, columns: t.layout == "doct-html-columns"})
-	}
 }
 
 const (

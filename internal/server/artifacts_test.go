@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -84,6 +85,133 @@ func TestArtifactHTTPGuards(t *testing.T) {
 	otherView := getView(t, other)
 	if len(otherView.Threads) != 1 || otherView.Threads[0].Target != selection || otherView.Threads[0].Location.State != "detached" || otherView.Threads[0].Location.Start != nil || otherView.Threads[0].Location.Reason == "" || sidecar(t, s) != before {
 		t.Fatal("replacement grant changed or silently recovered the old region")
+	}
+}
+
+func TestHTMLArtifactImmediateCompatibility(t *testing.T) {
+	const prefix = "<p>Plan</p>"
+	const figure = `<figure data-doct-artifact="flow"><figcaption>Flow</figcaption></figure>`
+	for _, bound := range []bool{false, true} {
+		name := "standalone"
+		if bound {
+			name = "presentation"
+		}
+		t.Run(name, func(t *testing.T) {
+			var s *site
+			if bound {
+				s = presentationSiteSource(t, nil, "plan.html", prefix+figure)
+			} else {
+				path := filepath.Join(t.TempDir(), "plan.html")
+				workspacePrivateFile(t, path, prefix+figure)
+				s = newHandler(path, "127.0.0.1:7331")
+			}
+			view := func(source bool, versions ...string) session.View {
+				t.Helper()
+				r := httptest.NewRequest(http.MethodGet, s.origin+"/api/document", nil)
+				if source {
+					r.Header.Set("Doct-View", "source")
+				}
+				for _, version := range versions {
+					r.Header.Add(session.HTMLArtifactsHeader, version)
+				}
+				var v session.View
+				if err := json.Unmarshal(request(t, s, r, http.StatusOK).Body.Bytes(), &v); err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			current := view(false, "1")
+			send := func(a session.Action, status int, versions ...string) *session.Thread {
+				t.Helper()
+				a.Revision, a.Instance = current.Revision, current.Instance
+				body, err := json.Marshal(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := post(s, string(body))
+				for _, version := range versions {
+					r.Header.Add(session.HTMLArtifactsHeader, version)
+				}
+				w := request(t, s, r, status)
+				if status != http.StatusOK {
+					if !strings.Contains(w.Body.String(), session.HTMLArtifactsHeader+": 1 is required") {
+						t.Fatalf("expected a capability error, got %s", w.Body)
+					}
+					return nil
+				}
+				var result session.Result
+				if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				return result.Thread
+			}
+			if len(current.Artifacts) != 1 {
+				t.Fatalf("expected one selectable object: %+v", current.Artifacts)
+			}
+			target := current.Artifacts[0].Target
+			objectComment := session.Action{Op: "comment", Target: target, Author: "Jo", Body: "Object note", ExpectedDocumentID: &current.DocumentID}
+			legacy := [][]string{nil, {"2"}, {"1", "1"}}
+			for _, versions := range legacy {
+				send(objectComment, http.StatusBadRequest, versions...)
+			}
+			if v := view(false); len(v.Threads) != 0 || v.DocumentID != current.DocumentID {
+				t.Fatal("unsupported object comment changed the review")
+			}
+			obj := send(objectComment, http.StatusOK, "1")
+			current.DocumentID = view(false, "1").DocumentID
+			text := send(session.Action{Op: "comment", Quote: "Plan", Author: "Jo", Body: "Text note"}, http.StatusOK)
+			if obj == nil || obj.Target != target || text == nil || !text.Target.IsZero() {
+				t.Fatalf("comments lost their target distinction: %+v / %+v", obj, text)
+			}
+			message := obj.Controls[1]
+			guard := obj.Controls[0].Guard
+			reply := session.Action{Op: "reply", ID: obj.ID, Author: "Jo", Body: "Follow-up"}
+			assign := session.Action{Op: "assign", ID: obj.ID, Assignee: "Jo", Guard: guard, ExpectedDocumentID: &current.DocumentID}
+			edit := session.Action{Op: "edit", ID: message.ID, Guard: message.Guard, Body: "Corrected"}
+			remove := session.Action{Op: "delete-thread", ID: obj.ID, Guard: guard}
+			before := sidecar(t, s)
+			for _, a := range []session.Action{reply, {Op: "resolve", ID: obj.ID}, assign, edit, remove} {
+				for _, versions := range legacy {
+					send(a, http.StatusBadRequest, versions...)
+				}
+			}
+			if sidecar(t, s) != before {
+				t.Fatal("an unsupported immediate operation changed the review")
+			}
+			obj = send(reply, http.StatusOK, "1")
+			if len(obj.Messages) != 2 || obj.Target != target {
+				t.Fatalf("supported reply lost the object discussion: %+v", obj)
+			}
+			send(session.Action{Op: "delete-thread", ID: obj.ID, Guard: obj.Controls[0].Guard}, http.StatusOK, "1")
+			send(session.Action{Op: "delete-thread", ID: text.ID, Guard: text.Controls[0].Guard}, http.StatusOK)
+			hidden := view(false, "1")
+			objectTrash := control(t, hidden, obj.ID)
+			textTrash := control(t, hidden, text.ID)
+			for _, source := range []bool{false, true} {
+				for _, versions := range legacy {
+					v := view(source, versions...)
+					if len(v.Trash) != 1 || v.Trash[0] != textTrash {
+						t.Fatalf("legacy view did not preserve just text recovery: %+v", v.Trash)
+					}
+				}
+			}
+			undo := func(c review.Control) session.Action {
+				return session.Action{Op: "undo", ID: c.ID, Guard: c.Guard, Undo: c.Undo}
+			}
+			before = sidecar(t, s)
+			for _, versions := range legacy {
+				send(undo(objectTrash), http.StatusBadRequest, versions...)
+			}
+			if sidecar(t, s) != before {
+				t.Fatal("a legacy undo modified hidden object recovery")
+			}
+			if restored := send(undo(textTrash), http.StatusOK); restored == nil || restored.ID != text.ID || !restored.Target.IsZero() {
+				t.Fatalf("a legacy undo did not restore the text discussion: %+v", restored)
+			}
+			if restored := send(undo(objectTrash), http.StatusOK, "1"); restored == nil || restored.ID != obj.ID || restored.Target != target {
+				t.Fatalf("a negotiated undo did not restore the object discussion: %+v", restored)
+			}
+		})
 	}
 }
 

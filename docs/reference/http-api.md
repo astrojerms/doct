@@ -103,6 +103,16 @@ against the source and don't infer technical member targets. With exactly one
 `Doct-Technical-Artifacts: 1` response header, verify the full technical
 inventory against the source. Reject unsupported or repeated response headers.
 
+**HTML artifact compatibility.** Send exactly one `Doct-HTML-Artifacts: 1`
+header on each HTML snapshot GET to request whole-object evidence. Check the
+matching response header before interpreting the inventory. The target has
+`kind: "artifact"` and an artifact kind of `html-figure`, `html-table`, or
+`html-code`, with an `id:` key derived from `data-doct-artifact`. Verify the
+inventory against the exact document source. A listener cannot return visible
+HTML object threads as text threads to a client that didn't opt in.
+Send the same header on `/api/threads` writes affecting a whole HTML object,
+including restoring a deleted object thread. Text-only actions don't require it.
+
 **Answer compatibility.** If your client understands design answers, send
 exactly one `Doct-Questions: 1` header on every snapshot GET, including
 refreshes, preflight checks, and workspace reads. A rendered response

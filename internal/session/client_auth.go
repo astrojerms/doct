@@ -169,6 +169,9 @@ func (s remoteSession) credentialsMatch() bool {
 // TechnicalArtifactsHeader negotiates the technical artifact source projection.
 const TechnicalArtifactsHeader = "Doct-Technical-Artifacts"
 
+// HTMLArtifactsHeader opts into HTML artifact snapshots and immediate actions.
+const HTMLArtifactsHeader = "Doct-HTML-Artifacts"
+
 func (s remoteSession) send(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
 	if !s.currentCredentials() {
 		return nil, ErrAccess
@@ -189,6 +192,7 @@ func (s remoteSession) send(ctx context.Context, method, path, accept string, bo
 	}
 	if path == "/api/document" || path == "/api/threads" {
 		req.Header.Set("Doct-Questions", "1")
+		req.Header.Set(HTMLArtifactsHeader, "1")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

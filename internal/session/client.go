@@ -87,8 +87,9 @@ func (s remoteSession) readView(ctx context.Context) (View, error) {
 }
 
 type snapshotResponse struct {
-	view      View
-	technical bool
+	view          View
+	technical     bool
+	htmlArtifacts bool
 }
 
 func (s remoteSession) readSnapshot(ctx context.Context) (View, *artifact.Index, error) {
@@ -112,7 +113,7 @@ func (s remoteSession) readSnapshot(ctx context.Context) (View, *artifact.Index,
 	if view.Revision == "" || view.Threads == nil {
 		return View{}, nil, errors.New("incomplete session document")
 	}
-	index, err := s.checkProjection(&view, response.technical)
+	index, err := s.checkProjection(&view, response.technical, response.htmlArtifacts)
 	if err != nil {
 		return View{}, nil, err
 	}
@@ -459,8 +460,16 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 			}
 			technical = true
 		}
+		var htmlArtifacts bool
+		if versions := resp.Header.Values(HTMLArtifactsHeader); len(versions) != 0 {
+			if len(versions) != 1 || versions[0] != "1" {
+				return fmt.Errorf("%w: invalid HTML artifact response version", ErrAccess)
+			}
+			htmlArtifacts = true
+		}
 		if snapshot, ok := out.(*snapshotResponse); ok {
 			snapshot.technical = technical
+			snapshot.htmlArtifacts = htmlArtifacts
 			out = &snapshot.view
 		}
 	}

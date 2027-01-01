@@ -60,9 +60,10 @@ check, including the cases it deliberately leaves unplaced.
 
 An **artifact** is a selectable object such as a diagram, code block, table,
 or image. `internal/artifact` indexes the Markdown constructs and supported
-diagram elements used for display. It builds a bounded inventory in source
-order, not one scan per thread. A truncated prefix can't establish uniqueness.
-HTML input and discussion markup don't define artifacts.
+diagram elements used for display, or whole HTML figures, tables, and
+preformatted code blocks with a unique `data-doct-artifact` name. It builds
+a bounded inventory in source order, not one scan per thread. A truncated
+prefix can't establish uniqueness. Discussion markup never defines artifacts.
 
 Given the same source and admitted image evidence, [discovery](../integrations/agents.md#ask-about-an-artifact)
 and placement don't depend on a browser, generated HTML, or drawing geometry.
@@ -136,6 +137,7 @@ artifacts, starting a presentation, and drafting don't upgrade a review.
 | 7 | [Address evidence](#address-evidence-and-remaining-work) or an acceptance that records `applied_revision` |
 | 8 | A submitted [design answer](#design-questions-and-answers) |
 | 9 | A published [technical artifact member](../guides/diagrams-and-images.md#review-a-technical-design) |
+| 10 | A published whole HTML artifact discussion |
 
 The writer never downgrades, even after purge. Clients must reject versions
 they don't understand, including v0.20.0 clients reading format 8. Dropping

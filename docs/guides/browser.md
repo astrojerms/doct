@@ -74,13 +74,16 @@ feedback without opening the discussion or moving you away from the text.
    on a whole heading or paragraph with the keyboard, choose **More** >
    **Comment on passage**, use Up or Down to choose the passage, and press
    Enter.
+   For a whole object, choose **Comment on figure**, **Comment on table**,
+   or **Comment on code block** next to a named object.
 3. Check the quote, type your comment, and choose **Queue comment**. Nothing
    is shared yet. If the quote is repeated or spans inline markup, check
    **Selection details** in the next step.
 4. Choose **Review & send** to inspect your queued feedback, then **Send
    review** to share it.
-5. To follow replies, choose **Comments** and open the thread. Use **Close
-   comments** to return to your reading position.
+5. To follow replies, choose **Comments** and open the thread. **Show target**
+   jumps to an attached object and opens any sections that contain it.
+   **Close comments** returns to your reading position.
 
 If you have reader access only, you can read the report and discussion but
 can't comment. To practice without a file, [try the HTML sample](../getting-started/first-review.md#try-the-html-sample).

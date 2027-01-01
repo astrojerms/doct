@@ -9,6 +9,12 @@ const preview = $('#region-preview');
 const dimensions = ['x', 'y', 'width', 'height'];
 const items = new Map();
 const encoder = new TextEncoder();
+const htmlKinds = new Map([
+  ['html-figure', {tag: 'figure', label: 'figure'}],
+  ['html-table', {tag: 'table', label: 'table'}],
+  ['html-code', {tag: 'pre', label: 'code block'}],
+]);
+const htmlStart = 'data-doct-html-artifact-start';
 
 // The current statement is a bounded preview for the attached range.
 // Never substitute the original selection when current evidence is absent.
@@ -28,7 +34,8 @@ export function originalSourceRange({start, quote, revision}) {
 
 export function targetLabel(target, compact = false) {
   const {kind, artifact, element, image, rect} = target;
-  const parent = compact && artifact.key.startsWith('sha256:') ? artifact.kind : `${artifact.kind} ${artifact.key}`;
+  const label = htmlKinds.get(artifact.kind)?.label ?? artifact.kind;
+  const parent = compact && artifact.key.startsWith('sha256:') ? label : `${label} ${artifact.key}`;
   if (kind === 'artifact') return `Whole ${parent}`;
   if (compact && kind === 'edge' && !element.startsWith('id:')) {
     // Different segments can share a statement and both endpoints. Use
@@ -65,7 +72,7 @@ function regionOverlay() {
 
 export function createArtifacts({room, canSelect, choose, visit, notify}) {
   const modal = room.modal(dialog);
-  const hosts = new Map(), hits = new Map();
+  const hosts = new Map(), hits = new Map(), htmlControls = new Map();
   let binding, entries, mode, drag, image, overlapping;
   let marked = new Map();
   let discussionControl, discussionHost;
@@ -117,7 +124,55 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (!selection) return;
     if (dialog.open) close();
     if (canSelect()) choose(selection);
-    else showTarget(hosts.get(items.get(identity(target))));
+    else {
+      const host = hosts.get(items.get(identity(target)));
+      if (host) showTarget(host);
+    }
+  }
+
+  function addHTMLControls(host, {label}, target) {
+    const actions = document.createElement('div');
+    actions.className = 'html-artifact-actions';
+    const comment = document.createElement('button');
+    comment.type = 'button';
+    comment.setAttribute('aria-description', target.artifact.key.slice(3));
+    comment.onclick = () => {
+      if (!canSelect()) return;
+      comment.focus({preventScroll: true});
+      select(target);
+    };
+    const discussion = document.createElement('button');
+    discussion.type = 'button';
+    discussion.textContent = `Open ${label} discussion`;
+    discussion.setAttribute('aria-description', target.artifact.key.slice(3));
+    discussion.onclick = () => {
+      const matches = marked.get(host);
+      if (!matches?.length) return;
+      discussion.focus({preventScroll: true});
+      openDiscussions(matches);
+    };
+    actions.append(comment, discussion);
+    host.after(actions);
+    const controls = {actions, comment, discussion, label};
+    htmlControls.set(host, controls);
+    updateHTMLControls(host, controls);
+  }
+
+  function updateHTMLControls(host, {actions, comment, discussion, label}) {
+    comment.hidden = !mode;
+    if (mode) {
+      const text = mode === 'replace' ? `Use ${label} as target` : `Comment on ${label}`;
+      if (comment.textContent !== text) comment.textContent = text;
+    }
+    discussion.hidden = !marked.get(host)?.length;
+    actions.hidden = comment.hidden && discussion.hidden;
+  }
+
+  function htmlHost(thread) {
+    const {target, location} = thread;
+    if (target.kind !== 'artifact' || !htmlKinds.has(target.artifact.kind) || location.state !== 'attached') return;
+    const item = items.get(identity(target));
+    if (item && item.start === location.start && item.end === location.end) return hosts.get(item);
   }
 
   function option(kind, title, description, run) {
@@ -341,7 +396,12 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
   }
 
   function showTarget(host) {
-    showArtifact(host, controlFor(host));
+    if (htmlControls.has(host)) {
+      revealHTMLAncestors(host);
+      host.tabIndex = -1;
+      host.focus({preventScroll: true});
+      host.scrollIntoView({block: 'start', inline: 'nearest'});
+    } else showArtifact(host, controlFor(host));
   }
 
   function openDiscussions(matches) {
@@ -362,31 +422,46 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (overlapping) close();
     const previous = marked;
     marked = new Map();
-    function paint(target) {
-      const node = artifactMark(hosts.get(items.get(identity(target))), target);
+    const hostFor = target => hosts.get(items.get(identity(target)));
+    function paint(target, host) {
+      const node = artifactMark(host, target);
       if (node && !marked.has(node)) marked.set(node, []);
       return node;
     }
     let active;
     for (const thread of threads) {
       if (!thread.target) continue;
-      const node = paint(thread.target);
+      const {target} = thread;
+      const node = paint(target, htmlKinds.has(target.artifact.kind) ? htmlHost(thread) : hostFor(target));
       if (!node) continue;
       marked.get(node).push(thread);
       if (thread.id === activeID) active = node;
     }
-    const draft = draftTarget && paint(draftTarget);
+    const draft = draftTarget && paint(draftTarget, hostFor(draftTarget));
     for (const [node, matches] of marked) {
       node.classList.toggle('artifact-mark', !!matches.length);
       node.classList.toggle('artifact-active', node === active);
       node.classList.toggle('artifact-draft', node === draft);
       if (matches.length && node.matches('.document-technical [data-element]')) node.removeAttribute('tabindex');
+      if (!!matches.length !== !!previous.get(node)?.length && htmlControls.has(node)) {
+        updateHTMLControls(node, htmlControls.get(node));
+      }
     }
     if (discussionHost && !marked.get(discussionHost)?.length) clearDiscussionControl();
-    for (const node of previous.keys()) if (!marked.has(node)) removeArtifactMark(node);
+    for (const node of previous.keys()) {
+      if (marked.has(node)) continue;
+      removeArtifactMark(node);
+      if (htmlControls.has(node)) updateHTMLControls(node, htmlControls.get(node));
+    }
   }
 
   function reveal(thread) {
+    if (thread.location && htmlKinds.has(thread.target?.artifact.kind)) {
+      const host = htmlHost(thread);
+      if (!host) return false;
+      showTarget(host);
+      return true;
+    }
     for (const [node, matches] of marked) {
       if (thread.id ? matches.some(match => match.id === thread.id) : node.classList.contains('artifact-draft')) {
         showTarget(node);
@@ -404,6 +479,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     cancelDrag();
     mode = next;
     article.classList.toggle('can-pick-artifacts', !!mode);
+    for (const [host, controls] of htmlControls) updateHTMLControls(host, controls);
   }
 
   function clear() {
@@ -412,6 +488,8 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     cancelDrag();
     for (const node of marked.keys()) removeArtifactMark(node);
     marked.clear();
+    for (const {actions} of htmlControls.values()) actions.remove();
+    htmlControls.clear();
     hits.clear();
     items.clear();
     hosts.clear();
@@ -427,19 +505,39 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       dragged = true;
       clear();
       binding = current;
-      entries = view.artifacts || [];
+      const inventory = view.artifacts || [];
+      const hasHTML = inventory.some(entry => htmlKinds.has(entry.kind));
+      entries = hasHTML ? inventory.filter(entry => !htmlKinds.has(entry.kind)) : inventory;
       opener.hidden = !entries.length;
-      if (entries.length) {
-        const lookup = prepareArtifacts(article);
-        function add(item, host) {
-          if (!item.target) return;
-          items.set(identity(item.target), item);
-          if (!host) return;
-          hits.set(host, item);
-          hosts.set(item, host);
-          if (item.image || item.target.element) host.classList.add('artifact-choice');
+      const lookup = entries.length && prepareArtifacts(article);
+      let htmlHosts;
+      if (hasHTML) {
+        // Match the server's admitted source offsets to renderer-owned
+        // nodes. Authored IDs and marker attributes never select a host.
+        htmlHosts = new Map();
+        for (const host of article.querySelectorAll(`[${htmlStart}]`)) {
+          const start = host.getAttribute(htmlStart);
+          htmlHosts.set(start, htmlHosts.has(start) ? null : host);
         }
-        for (const entry of entries) {
+      }
+      function add(item, host) {
+        if (!item.target) return;
+        items.set(identity(item.target), item);
+        if (!host) return;
+        hits.set(host, item);
+        hosts.set(item, host);
+        if (item.image || item.target.element) host.classList.add('artifact-choice');
+      }
+      for (const entry of inventory) {
+        const html = htmlKinds.get(entry.kind);
+        if (html) {
+          const {target} = entry;
+          const host = htmlHosts.get(String(entry.start));
+          if (target?.kind !== 'artifact' || target.artifact.kind !== entry.kind || host?.localName !== html.tag) continue;
+          items.set(identity(target), entry);
+          hosts.set(entry, host);
+          addHTMLControls(host, html, target);
+        } else {
           add(entry, lookup(entry.start, null, entry.kind));
           entry.elements?.forEach((item, index) => add(item, lookup(entry.start, index, entry.kind)));
         }
@@ -448,5 +546,5 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     sync();
   }
 
-  return {render, mark, reveal, sync, choice, clear};
+  return {render, mark, reveal, sync, choice, clear, hasHTMLTarget: thread => !!htmlHost(thread)};
 }

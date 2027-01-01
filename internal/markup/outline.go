@@ -41,7 +41,7 @@ func readOutline(source []byte) htmlOutline {
 	var links []outlineEntry
 	var link outlineEntry
 	var label strings.Builder
-	for t := range htmlTokens(source, ids, false) {
+	for t := range htmlTokens(source, ids, false, nil) {
 		if t.tag == "nav" {
 			if t.menu {
 				markers++

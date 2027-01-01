@@ -25,6 +25,7 @@ func TestReviewHelp(t *testing.T) {
 		"--quote", "--start", "--body", "--author", "--revision", "--open", "--resolved",
 		"artifacts PATH", "comment PATH --target JSON", "--expected-document-id ID", "--instance INSTANCE",
 		"questions PATH", "doc ID questions", "version 8", "technical artifact member requires version 9",
+		"whole HTML artifact comment requires version 10",
 		"tui PATH [--author NAME] [--asset RELATIVE ...]", "version 5",
 		"outline PATH", "section PATH ID", "changes PATH", "watch PATH", "--since CURSOR",
 		"suggest PATH THREAD_ID --with TEXT", "accept PATH SUGGESTION_ID", "reject PATH SUGGESTION_ID",

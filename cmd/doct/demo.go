@@ -65,6 +65,7 @@ const demoHTML = `<!doctype html>
       <li>Open <strong>More</strong> and enter your name in <strong>Reviewer</strong>.</li>
       <li>Use <strong>Outline</strong> to jump to <strong>Retry policy</strong>. Select just the delay (no period) and choose <strong>Comment</strong>.</li>
       <li>Ask “Why wait that long?” and choose <strong>Queue comment</strong>. Your question is still private.</li>
+      <li>To discuss the whole visual instead, choose <strong>Comment on figure</strong> below the timeline.</li>
       <li>Choose <strong>Review &amp; send</strong>, check the quote, then choose <strong>Send review</strong>. Use <strong>Comments</strong> to open the discussion.</li>
     </ol>
   </details>
@@ -73,7 +74,7 @@ const demoHTML = `<!doctype html>
   <h2>After a failed job</h2>
   <p>Retry failed jobs after 30 seconds.</p>
   <p>The delay gives a short outage time to clear. After two failed retries, stop retrying and notify the operator.</p>
-  <figure data-doct-layout="wide">
+  <figure data-doct-artifact="retry-timeline" data-doct-layout="wide">
     <svg viewBox="0 0 480 104">
       <title>Retry timeline: failure, wait thirty seconds, then retry</title>
       <rect x="0" y="0" width="480" height="104" fill="#eef2f5"/>

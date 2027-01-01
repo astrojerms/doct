@@ -335,6 +335,14 @@ To vary the layout, use `data-doct-layout="wide"` on a figure,
 a section containing blocks to lay out side by side. Columns stack on
 narrow screens. Other values have no effect.
 
+To make an entire `<figure>`, `<table>`, or `<pre>` commentable, add a unique
+`data-doct-artifact` value such as `worker-slots`. Start it with an ASCII
+letter or `_`; use at most 64 ASCII letters, digits, underscores, or hyphens.
+Keep the same value when moving or revising the same object. A missing,
+duplicate, or incompatible value leaves the thread visible without a target.
+A whole-object comment still records the exact source range it originally
+reviewed. It doesn't attach to a subregion of an image or an SVG node.
+
 ### What a comment records
 
 A comment still records the reviewed revision, the exact quote, and its

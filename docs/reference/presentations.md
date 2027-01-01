@@ -67,8 +67,9 @@ document, use `present`:
 An HTML presentation is a review of the source, not a working website.
 The browser preview doesn't execute scripts, apply authored CSS, run
 widgets, or fetch external resources. The preview can show validated inline
-SVG and explicitly granted local images. HTML supports text comments
-and replies, not structured targets or design answers. **Live clients
+SVG and explicitly granted local images. HTML supports comments on exact
+text and whole named figures, tables, and preformatted code blocks. It
+doesn't support design answers or image-region comments. **Live clients
 can read the entire original HTML**, including text omitted from the
 preview. Use the [HTML report walkthrough](../getting-started/working-with-agents.md#review-an-interview-report-in-html).
 

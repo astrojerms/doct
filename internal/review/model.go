@@ -17,11 +17,15 @@ import (
 )
 
 const (
-	artifactVersion  = 5
-	technicalVersion = 9
+	artifactVersion     = 5
+	technicalVersion    = 9
+	htmlArtifactVersion = 10
 )
 
 func targetVersion(t artifact.Target) int {
+	if artifact.IsHTML(t.Artifact.Kind) {
+		return htmlArtifactVersion
+	}
 	if technical.Member(t.Kind) {
 		return technicalVersion
 	}
@@ -136,7 +140,7 @@ func (s *Suggestion) ValidateDecision() error {
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > technicalVersion || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > htmlArtifactVersion || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {

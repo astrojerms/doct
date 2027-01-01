@@ -74,15 +74,25 @@ func anonymousKey(b *markdown.Artifact, source []byte) string {
 	}
 }
 
-// Build uses the same bounded constructs as the visual preview, never a
-// grammar inferred from generated captions, HTML or selected text.
+// Build indexes bounded reviewable constructs from the original source,
+// never from the rendered preview or selected text.
 func Build(path string, source []byte, images asset.Set) *Index {
+	if !markdown.IsDocument(path) {
+		return buildHTML(source)
+	}
 	return build(path, source, images, markdown.Artifacts)
 }
 
+func newIndex(source []byte) *Index {
+	return &Index{
+		source:   source,
+		revision: sync.OnceValue(document.Snapshot{Markdown: source}.Revision),
+		entries:  []Entry{},
+	}
+}
+
 func build(path string, source []byte, images asset.Set, scan func([]byte, asset.Set) ([]markdown.Artifact, bool)) *Index {
-	idx := &Index{source: source, entries: []Entry{}}
-	idx.revision = sync.OnceValue(document.Snapshot{Markdown: source}.Revision)
+	idx := newIndex(source)
 	if !markdown.IsDocument(path) {
 		return idx
 	}

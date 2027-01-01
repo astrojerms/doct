@@ -33,6 +33,16 @@ func targetProperty(workspace bool) object {
 			"kind": {"const": "artifact"}, "artifact": ref("flowchart", "sequence", "state", "er", "image", "code", "table"),
 		},
 	}, {
+		Type: "object", Required: []string{"kind", "artifact"},
+		Properties: map[string]object{
+			"kind": {"const": "artifact"},
+			"artifact": {"type": "object", "additionalProperties": false, "required": []string{"kind", "key"},
+				"properties": object{
+					"kind": object{"type": "string", "enum": []string{"html-figure", "html-table", "html-code"}},
+					"key":  object{"type": "string", "pattern": "^id:[A-Za-z_][A-Za-z0-9_-]{0,63}$"},
+				}},
+		},
+	}, {
 		Type: "object", Required: []string{"kind", "artifact", "element"},
 		Properties: map[string]object{
 			"kind":     {"type": "string", "enum": []string{"node", "edge", "participant"}},

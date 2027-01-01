@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -440,6 +441,102 @@ func TestPresentationMCPRegionFeedback(t *testing.T) {
 	if posted := toolThread(t, r[1]); posted.Target != region || posted.ID == id || posted.Location.State != "attached" ||
 		!bytes.Contains(r[2].content(t, false), []byte(`"events":[]`)) {
 		t.Fatalf("wrong immediate discussion or unexpected submission: %+v", posted)
+	}
+}
+
+func TestBoundMCPHTMLArtifactEvidence(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	path := filepath.Join(dir, "design.html")
+	const prefix = "<p>Équipe</p>\r\n"
+	const block = `<pre data-doct-artifact="steps"><code>Compile</code></pre>`
+	const moved = `<pre data-doct-artifact="steps"><code>Verify</code></pre>`
+	const movedPrefix = "<h1>Reworked</h1>\r\n" + prefix
+	if err := os.WriteFile(path, []byte(prefix+block), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := presentation.Create(path, nil, "Plan", "Host", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	run := func(role string, lines ...string) []reply {
+		t.Helper()
+		var out bytes.Buffer
+		in := workspaceInput(append([]string{initialize, ready}, lines...)...)
+		if err := RunPresentation(t.Context(), path, "bot", role, l.ReviewID, in, &out); err != nil {
+			t.Fatal(err)
+		}
+		return decodeReplies(t, &out)[1:]
+	}
+	artifacts := invoke(1, "artifacts", `{}`)
+	first := inventory(t, run("reader", artifacts)[0])
+	target := artifact.Target{Kind: "artifact", Artifact: artifact.Ref{Kind: "html-code", Key: "id:steps"}}
+	if first.DocumentID != l.DocumentID || len(first.Artifacts) != 1 || first.Artifacts[0].Target != target ||
+		first.Artifacts[0].Start != len(prefix) || first.Artifacts[0].End != len(prefix+block) {
+		t.Fatalf("wrong first inventory: %+v", first)
+	}
+	var ids []string
+	if err := l.Store.UpdateChecked(nil, func(doc docfile.Snapshot, f *review.File) (bool, error) {
+		req := review.Submission{
+			ReviewID: l.ReviewID, DocumentID: l.DocumentID, Instance: "live", Revision: first.Revision,
+			SubmissionID: "artifact-review-ABCD", Author: "Jo",
+			Comments: []review.DraftComment{{Start: len(prefix), Quote: block, Body: "Check the entire block", Target: target}},
+		}
+		r, write, err := f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
+		ids = r.ThreadIDs
+		return write, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(movedPrefix+moved), 0600); err != nil {
+		t.Fatal(err)
+	}
+	thread := invoke(2, "thread", fmt.Sprintf(`{"id":%q}`, ids[0]))
+	feedback := invoke(3, "feedback", `{}`)
+	r := run("reader", artifacts, thread, feedback)
+	current := inventory(t, r[0])
+	if current.Revision == first.Revision || len(current.Artifacts) != 1 || current.Artifacts[0].Target != target ||
+		current.Artifacts[0].Start != len(movedPrefix) || current.Artifacts[0].End != len(movedPrefix+moved) {
+		t.Fatalf("wrong moved inventory: %+v", current)
+	}
+	var detail struct {
+		agentops.ReviewResult
+		session.ThreadEvidence
+	}
+	var page presentation.Page
+	if err := json.Unmarshal(r[1].content(t, false), &detail); err != nil || detail.Thread == nil ||
+		detail.Reattached || len(detail.SubmittedMessageIDs) != 1 {
+		t.Fatalf("missing bound thread evidence: %+v, %v", detail, err)
+	}
+	if err := json.Unmarshal(r[2].content(t, false), &page); err != nil || len(page.Events) != 1 || len(page.Events[0].Comments) != 1 {
+		t.Fatalf("missing bound send evidence: %+v, %v", page, err)
+	}
+	comment := page.Events[0].Comments[0]
+	th := detail.Thread
+	if detail.DocumentID != l.DocumentID || detail.Revision != current.Revision || th.ID != ids[0] ||
+		th.Target != target || th.Anchor.Revision != first.Revision || th.Anchor.Start != len(prefix) ||
+		th.Anchor.Quote != block || th.OriginalQuote != block || th.CurrentQuote != moved ||
+		th.Location.State != "attached" || th.Location.Start == nil || *th.Location.Start != len(movedPrefix) ||
+		th.Location.End == nil || *th.Location.End != len(movedPrefix+moved) ||
+		comment.ThreadID != th.ID || comment.MessageID != detail.SubmittedMessageIDs[0] || comment.MessageID != th.Messages[0].ID ||
+		comment.Target != target || comment.Start != len(prefix) || comment.End != len(prefix+block) ||
+		comment.Quote != block || comment.CurrentRevision != current.Revision || comment.CurrentQuote != moved ||
+		!comment.Stale || !reflect.DeepEqual(comment.Location, th.Location) {
+		t.Fatalf("bound inventory, thread and feedback disagree: %+v / %+v", th, comment)
+	}
+
+	answer := invoke(4, "reply", fmt.Sprintf(`{"id":%q,"body":"Verified the moved block","guard":%q,"revision":%q}`,
+		th.ID, th.Controls[0].Guard, current.Revision))
+	run("reader", answer)[0].wantError(t, -32602)
+	got := toolThread(t, run("commenter", answer)[0])
+	if got.ID != th.ID || got.Target != target || got.Anchor != th.Anchor || got.CurrentQuote != moved ||
+		!reflect.DeepEqual(got.Location, th.Location) || len(got.Messages) != 2 || got.Messages[1].Body != "Verified the moved block" {
+		t.Fatalf("bound reply changed the selected artifact: %+v", got)
 	}
 }
 

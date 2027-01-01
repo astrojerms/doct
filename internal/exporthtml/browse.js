@@ -125,6 +125,11 @@ function browse() {
     button.hidden = false;
     button.onclick = () => {
       select(card);
+      if (kind === 'artifact' && parent.startsWith('html-')) {
+        for (let disclosure = mark.closest('details'); disclosure; disclosure = disclosure.parentElement.closest('details')) {
+          disclosure.open = true;
+        }
+      }
       showArtifact(control);
     };
   }

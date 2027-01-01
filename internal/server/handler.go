@@ -370,7 +370,27 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
-		if r.Header.Get("Doct-View") == "source" {
+		sourceView := r.Header.Get("Doct-View") == "source"
+		if versions := r.Header.Values(session.HTMLArtifactsHeader); len(versions) == 1 && versions[0] == "1" {
+			w.Header().Set(session.HTMLArtifactsHeader, "1")
+		} else {
+			for i := range v.Threads {
+				if artifact.IsHTML(v.Threads[i].Target.Artifact.Kind) {
+					if err := b.checkDelivery(); err != nil {
+						b.denyDocument(w, err)
+					} else if sourceView {
+						fail(w, http.StatusBadRequest, "Doct-HTML-Artifacts: 1 is required to view HTML artifact discussions; upgrade your client.")
+					} else {
+						fail(w, http.StatusBadRequest, "Copy any private drafts, then reload the page to view HTML artifact discussions.")
+					}
+					return
+				}
+			}
+			if !markdown.IsDocument(v.Path) {
+				v.Artifacts = nil
+			}
+		}
+		if sourceView {
 			// Older source readers reject unknown fields, even on an empty
 			// review. Only a single supported version opts into the new field.
 			if versions := r.Header.Values("Doct-Work"); len(versions) == 1 && versions[0] == "1" {

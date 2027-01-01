@@ -27,6 +27,30 @@ function publish(binary, session, output, ...assets) {
 
 const discussion = (page, message) => page.locator('#threads .card').filter({ hasText: message });
 
+test('follow a moved HTML figure inside a disclosure in an offline copy', { tag: '@journey' }, async ({ binary, page, context, session, workDir }, info) => {
+  const file = join(workDir, 'report.html');
+  const report = { ...session, file };
+  const original = '<figure data-doct-artifact="slots"><figcaption>Original worker slots</figcaption></figure>';
+  writeFileSync(file, `<h1>Recovery guide</h1>${original}`);
+  const { artifacts: [figure], comment } = review(report);
+  comment(figure.target, 'Check the middle slot');
+  const moved = original.replace('Original worker slots', 'Updated worker slots');
+  writeFileSync(file, `<h1>Recovery guide</h1><details><summary>Worker placement</summary>${moved}</details>`);
+  const url = publish(binary, report, info.outputPath('recovery.html'));
+  await context.setOffline(true);
+  await page.goto(url);
+  const card = discussion(page, 'Check the middle slot');
+  const detail = page.locator('#document details');
+  await expect(detail).not.toHaveAttribute('open');
+  await button(card, 'Show target').press('Enter');
+  await expect(detail).toHaveJSProperty('open', true);
+  const target = detail.locator('figure.artifact-active');
+  await expect(target).toBeFocused();
+  await expect(target).toHaveText('Updated worker slots');
+  await target.press('Enter');
+  await expect(card).toBeFocused();
+});
+
 test('follow moved drawing parts and text separately in an offline copy', { tag: '@journey' }, async ({ binary, page, context, session }, info) => {
   const flow = '```mermaid\nflowchart LR\n%% id: route\nA[Run]\nB[Run]\nA -->|send| B\n```\n';
   const sequence = '```mermaid\nsequenceDiagram\n%% id: trace\nparticipant W as Worker\nW->>Q: Check\n```\n';

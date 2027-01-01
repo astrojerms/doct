@@ -263,6 +263,13 @@ Start with the [disposable queue design](../guides/diagrams-and-images.md#try-th
 While `serve` is running, set `url` in a second terminal to the printed
 **open session** URL. Listing targets doesn't initialize a sidecar.
 
+For an HTML file, `doct artifacts report.html --json` lists exact whole-object
+targets on named figures, tables, and code blocks. HTML artifact kinds are
+`html-figure`, `html-table`, and `html-code`. In a presentation, use
+[bound MCP](../reference/presentations.md#poll-with-mcp) to list targets and
+read submitted threads. An `id:` key names an authored object, not a current
+location. Check placement before acting; an ambiguous target remains unplaced.
+
 ```bash
 view=$(doct artifacts "$url" --json) &&
   jq '.artifacts[] | {kind, description, start, end, target, elements, image, reason}' <<<"$view"

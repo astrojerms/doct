@@ -138,8 +138,9 @@ version 2. Review requests, responses and agent contributions require version
 artifact discussion requires version 5. Sending a queued reply requires
 version 6. The first address evidence, or an acceptance that records its
 applied revision, requires version 7. Sending a design answer requires
-version 8. Posting a technical artifact member requires version 9. Upgrade
-all clients before writing these formats.
+version 8. Posting a technical artifact member requires version 9. Posting
+a whole HTML artifact comment requires version 10. Upgrade all clients
+before writing these formats.
 
 `
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -99,6 +100,100 @@ func TestPresentationStreamRechecksBlockedReplay(t *testing.T) {
 				t.Fatalf("after finish: %+v, %v", event, err)
 			}
 		})
+	}
+}
+
+func TestHTMLArtifactCLIEvidence(t *testing.T) {
+	home := presentationHome(t)
+	t.Setenv("DOCT_AUTHOR", "Jo")
+	const prefix = "<p>Café</p>\r\n"
+	const original = `<table data-doct-artifact="cost"><tr><th>Estimate</th><td>5</td></tr></table>`
+	const moved = `<table data-doct-artifact="cost"><tr><th>Estimate</th><td>8</td></tr></table>`
+	const newPrefix = "<h1>Résumé</h1>\r\n" + prefix
+	path := filepath.Join(home, "plan.html")
+	write := func(source string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(prefix + original)
+	host, err := presentation.Create(path, nil, "Review estimates", "Host", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	v := artifactList(t, "artifacts", path)
+	target := artifact.Target{Kind: "artifact", Artifact: artifact.Ref{Kind: "html-table", Key: "id:cost"}}
+	if v.DocumentID != host.DocumentID || len(v.Artifacts) != 1 || v.Artifacts[0].Target != target ||
+		v.Artifacts[0].Start != len(prefix) || v.Artifacts[0].End != len(prefix+original) {
+		t.Fatalf("wrong CLI inventory: %+v", v)
+	}
+	plain := discussionResult(t, "comment", path, "--quote", "Café", "--body=Plain comment")
+	if plain.Thread == nil || !plain.Thread.Target.IsZero() {
+		t.Fatalf("ordinary HTML text comment changed: %+v", plain)
+	}
+	if f, err := review.Load(path); err != nil || f.Version != 1 {
+		t.Fatalf("discovering HTML artifacts or commenting on text changed the storage version: %+v, %v", f, err)
+	}
+	var receipt review.Receipt
+	if err := host.Store.UpdateChecked(nil, func(doc document.Snapshot, f *review.File) (bool, error) {
+		req := review.Submission{
+			ReviewID: host.ReviewID, DocumentID: host.DocumentID, Instance: "live", Revision: v.Revision,
+			SubmissionID: "estimates-review", Author: "Jo",
+			Comments: []review.DraftComment{{Target: target, Quote: original, Start: len(prefix), Body: "Whole estimate"}},
+		}
+		r, wrote, err := f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
+		receipt = r
+		return wrote, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := receipt.ThreadIDs[0]
+	for _, tc := range []struct {
+		source, state, quote string
+		start                int
+	}{
+		{prefix + original, "attached", original, len(prefix)},
+		{newPrefix + moved, "attached", moved, len(newPrefix)},
+		{original + moved, "ambiguous", "", 0},
+		{prefix + `<pre data-doct-artifact="cost">Estimate</pre>`, "detached", "", 0},
+		{prefix + strings.Replace(original, `="cost"`, `="other"`, 1), "detached", "", 0},
+	} {
+		write(tc.source)
+		th := discussionResult(t, "thread", path, id)
+		raw := invoke(t, "feedback", host.ReviewID, "--json")
+		var page presentation.Page
+		if err := json.Unmarshal([]byte(raw), &page); err != nil || len(page.Events) != 1 || len(page.Events[0].Comments) != 1 {
+			t.Fatalf("wrong CLI delivery: %s, %v", raw, err)
+		}
+		event := page.Events[0]
+		c := event.Comments[0]
+		if th.Thread == nil || th.Thread.ID != id || c.ThreadID != id || c.MessageID != th.Thread.Messages[0].ID ||
+			c.Body != "Whole estimate" || event.Revision != v.Revision || c.CurrentRevision != th.Revision ||
+			c.Start != len(prefix) || c.End != len(prefix+original) || c.Quote != original ||
+			th.Thread.OriginalQuote != original || th.Thread.Anchor.Quote != original || th.Thread.Anchor.Revision != v.Revision ||
+			th.Thread.Target != target || c.Target != target || c.Location.State != tc.state || c.CurrentQuote != tc.quote ||
+			c.CurrentQuote != th.Thread.CurrentQuote || !reflect.DeepEqual(c.Location, th.Thread.Location) ||
+			c.Stale != (tc.source != prefix+original) || c.SectionID != "" || c.Heading != "" {
+			t.Fatalf("inconsistent CLI thread and feedback: %+v / %+v", th.Thread, c)
+		}
+		if tc.state == "attached" {
+			if c.Location.Start == nil || *c.Location.Start != tc.start ||
+				c.Location.End == nil || *c.Location.End != tc.start+len(tc.quote) {
+				t.Fatalf("wrong current byte range: %+v", c)
+			}
+		} else if c.Location.Start != nil || c.Location.End != nil || c.Location.Reason == "" {
+			t.Fatalf("unplaced discussion received a range: %+v", c)
+		}
+	}
+	write(newPrefix + moved)
+	fresh := artifactList(t, "artifacts", path)
+	immediate := discussionResult(t, "comment", path, "--target", targetJSON(t, target), "--body=Inspect totals",
+		"--revision", fresh.Revision, "--expected-document-id", fresh.DocumentID)
+	if immediate.Thread == nil || immediate.Thread.ID == id || immediate.Thread.Target != target ||
+		immediate.Thread.Anchor.Quote != moved || immediate.Thread.Anchor.Start != len(newPrefix) {
+		t.Fatalf("guarded CLI comment did not select the inspected HTML table: %+v", immediate)
 	}
 }
 

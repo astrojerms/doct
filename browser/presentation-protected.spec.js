@@ -2020,3 +2020,162 @@ test('offer explicit draft restore only to the same authenticated account and fi
   expect(await next()).toMatchObject({ event: 'review.finished', author: finisher.name, cursor: 2 });
   expect(cli('feedback', ready.review_id)).toMatchObject({ finished: true, cursor: 2 });
 });
+
+const wholeHTML = (kind, id) => ({ kind: 'artifact', artifact: { kind: `html-${kind}`, key: `id:${id}` } });
+const byteRange = (content, quote) => {
+  const start = Buffer.from(content).indexOf(quote);
+  expect(start).toBeGreaterThanOrEqual(0);
+  return { start, end: start + Buffer.byteLength(quote) };
+};
+
+test('queue whole HTML objects by touch and keyboard and deliver exact source over HTTPS @journey', async ({ page, protectedReview }) => {
+  const { start, next, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const passage = 'Café <strong>workers</strong> hand over the lease.';
+  const selections = [
+    { label: 'figure', target: wholeHTML('figure', 'handoff'), quote:
+      `<figure data-doct-artifact="handoff"><p>${passage}</p><figcaption>Lease handoff</figcaption></figure>` },
+    { label: 'table', target: wholeHTML('table', 'limits'), quote:
+      '<table data-doct-artifact="limits"><caption>Retry limits</caption><tr><th>Worker</th><td>2</td></tr></table>' },
+    { label: 'code block', target: wholeHTML('code', 'backoff'), quote:
+      '<pre data-doct-artifact="backoff"><code>wait(2)\r\nretry()</code></pre>' },
+  ];
+  const heading = '<h1>Café 🧰 recovery</h1>\r\n';
+  const content = heading + selections.map(selection => selection.quote).join('\r\n') +
+    `\r\n<figure data-doct-html-artifact-start="${Buffer.byteLength(heading)}"><figcaption>Unidentified figure</figcaption></figure>`;
+  const ready = await start([jo], { content });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const article = page.getByRole('article', { name: 'Document' });
+  await expect(button(page, 'Artifacts')).toBeHidden();
+  const figureAction = button(article, 'Comment on figure');
+  await expect(figureAction).toHaveCount(1);
+  await article.focus();
+  await page.keyboard.press('Tab');
+  await expect(figureAction).toBeFocused();
+
+  for (const [index, selection] of selections.entries()) {
+    const action = button(article, `Comment on ${selection.label}`);
+    await expect(action).toBeVisible();
+    expect((await action.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    if (index === 0) await action.tap();
+    else {
+      await action.focus();
+      await expect(action).toBeFocused();
+      await page.keyboard.press('Space');
+    }
+    await expect(message(page)).toBeFocused();
+    await expect(page.locator('#composer-target')).toHaveText(`Whole ${selection.label} ${selection.target.artifact.key}`);
+    await expect(page.locator('#composer blockquote')).toHaveJSProperty('textContent', selection.quote);
+    await expect.poll(() => page.evaluate(() => {
+      const sheetTop = document.querySelector('#threads').getBoundingClientRect().top;
+      const toolbarBottom = document.querySelector('.bar').getBoundingClientRect().bottom;
+      return sheetTop > toolbarBottom && document.documentElement.scrollWidth === innerWidth;
+    })).toBe(true);
+    await message(page).fill(`Review the entire ${selection.label}.`);
+    if (index === 0) await button(page, 'Queue comment').tap();
+    else await button(page, 'Queue comment').press('Enter');
+    await expect(page.locator('#threads')).toBeHidden();
+  }
+
+  // A passage inside the indexed figure still uses the ordinary text path.
+  await useTool(page, 'Comment on passage', 'touch');
+  await page.locator('#results button').filter({ hasText: 'Café workers hand over the lease.' }).tap();
+  await expect(page.locator('#composer blockquote')).toHaveJSProperty('textContent', passage);
+  await message(page).fill('Also check the exact wording.');
+  await button(page, 'Queue comment').tap();
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+
+  await useTool(page, 'Review & send', 'touch');
+  await expect(items(page).locator('.review-body')).toHaveText([
+    ...selections.map(({ label }) => `Review the entire ${label}.`), 'Also check the exact wording.',
+  ]);
+  const receipt = await submit(page);
+  expect(receipt.thread_ids).toHaveLength(4);
+  const delivery = await next();
+  expect(delivery).toMatchObject({
+    event: 'review.submitted', revision: ready.revision, author: jo.name, submission_id: receipt.submission_id,
+    comments: selections.map(({ label, quote, target }, index) => {
+      const range = byteRange(content, quote);
+      return { thread_id: receipt.thread_ids[index], body: `Review the entire ${label}.`, quote, target, ...range,
+        location: { state: 'attached', ...range } };
+    }).concat({ thread_id: receipt.thread_ids[3], quote: passage, ...byteRange(content, passage) }),
+  });
+  expect(delivery.comments[3].target).toBeUndefined();
+  expect(readFileSync(path, 'utf8')).toBe(content);
+});
+
+test('show the uniquely moved HTML object to a reader but refuse duplicate and missing claims @journey', async ({ page, protectedReview }) => {
+  const { start, next, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const reader = user('Sam', 'reader');
+  const target = wholeHTML('figure', 'handoff');
+  const quote = '<figure data-doct-artifact="handoff"><figcaption>Lease handoff</figcaption></figure>';
+  const content = `<h1>Café recovery</h1>${quote}`;
+  const ready = await start([jo, reader], { content });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const article = page.getByRole('article', { name: 'Document' });
+  await button(article, 'Comment on figure').tap();
+  await message(page).fill('Who hands over this lease?');
+  await button(page, 'Queue comment').tap();
+  await useTool(page, 'Review & send', 'touch');
+  const { thread_ids: [id] } = await submit(page);
+  expect(await next()).toMatchObject({ comments: [{ thread_id: id, quote, target }] });
+
+  const decoy = '<figure><figcaption>Lease handoff</figcaption></figure>';
+  const moved = '<figure data-doct-artifact="handoff"><figcaption>New owner signs off</figcaption></figure>';
+  const nested = `<details><summary>Protocol</summary><details><summary>Handoff</summary>${moved}</details></details>`;
+  const current = (title, objects) => `<h1>${title}</h1>${decoy}` +
+    '<p>Review the next recorded checkpoint.</p>'.repeat(16) + objects;
+  const movedSource = current('Updated café recovery', nested);
+  writeFileSync(path, movedSource);
+  await expect(article.getByRole('heading', { name: 'Updated café recovery' })).toBeVisible();
+  const evidence = cli('feedback', ready.review_id).events[0].comments[0];
+  const currentRange = byteRange(movedSource, moved);
+  expect(evidence).toMatchObject({
+    thread_id: id, quote, target, ...byteRange(content, quote), current_quote: moved,
+    location: { state: 'attached', ...currentRange },
+  });
+
+  await useTool(page, 'Sign out', 'touch');
+  await signIn(page, reader);
+  await expect(button(article, 'Comment on figure')).toHaveCount(0);
+  await expect(button(page, 'Review & send')).toBeHidden();
+  await expect(page.locator('#composer')).toBeHidden();
+  await openComments(page);
+  const entry = card(page, id);
+  const show = button(entry, 'Show target');
+  await expect(entry.locator('blockquote').first()).toHaveJSProperty('textContent', quote);
+  await expand(entry, 'Target details');
+  await expect(entry.locator('mark')).toHaveText(moved);
+  const details = article.locator('details');
+  await expect(details.nth(0)).toHaveJSProperty('open', false);
+  await expect(details.nth(1)).toHaveJSProperty('open', false);
+  await show.press('Enter');
+  await expect(details.nth(0)).toHaveJSProperty('open', true);
+  await expect(details.nth(1)).toHaveJSProperty('open', true);
+  const live = article.locator('figure').filter({ hasText: 'New owner signs off' });
+  await expect(live).toBeFocused();
+  await expect(live).toBeInViewport();
+  await expect(page.locator('#threads')).toBeHidden();
+  await button(article, 'Open figure discussion').tap();
+  await expect(entry).toContainText('Who hands over this lease?');
+
+  await useTool(page, 'Sign out', 'touch');
+  await signIn(page, jo);
+  for (const [title, objects, state] of [
+    ['Duplicate claim', nested + '<pre data-doct-artifact="handoff">A different kind claims the same ID.</pre>', 'ambiguous'],
+    ['Missing claim', '', 'detached'],
+  ]) {
+    writeFileSync(path, current(title, objects));
+    await expect(article.getByRole('heading', { name: title })).toBeVisible();
+    await openComments(page);
+    await expect(entry.locator('.placement')).toContainText(`Unplaced · ${state}`);
+    await expect(show).toHaveCount(0);
+    await expect(button(article, 'Comment on figure')).toHaveCount(0);
+    await expect(button(article, 'Comment on code block')).toHaveCount(0);
+    await expect(button(article, 'Open figure discussion')).toHaveCount(0);
+    expect(cli('feedback', ready.review_id).events[0].comments[0]).toMatchObject({ quote, target, location: { state } });
+  }
+});

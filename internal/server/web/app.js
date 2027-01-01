@@ -1272,6 +1272,13 @@ function targetContext(card, thread) {
   original.before(label, caption);
   original.tabIndex = 0;
   original.setAttribute('aria-label', caption.textContent);
+  if (artifacts.hasHTMLTarget(thread)) {
+    button(card.querySelector('.thread-actions'), 'Show target', () => {
+      if (room.presentingHTML && compact.matches) room.closeDiscussion();
+      selectTarget(thread.id, undefined, {acknowledge: true});
+      artifacts.reveal(thread);
+    }).classList.add('show-html-artifact');
+  }
   const details = card.querySelector('details');
   details.hidden = false;
   details.className = 'target-context';
@@ -1921,6 +1928,7 @@ async function request(path, signal, data, reviewer) {
   }
   if (path.endsWith('/api/document') || path.endsWith('/api/threads')) {
     (options.headers ??= {})['Doct-Questions'] = '1';
+    if (path.endsWith('/api/document')) options.headers['Doct-HTML-Artifacts'] = '1';
   }
   const response = await fetch(path, options);
   // Both refresh and a presentation's pre-send probe read this binding.

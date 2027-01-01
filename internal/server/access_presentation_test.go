@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/review"
@@ -215,6 +216,111 @@ func TestProtectedPresentationBrowserIdentity(t *testing.T) {
 		if err := os.Rename(s.path+".saved", s.path); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestProtectedHTMLArtifactReview(t *testing.T) {
+	const prefix = "<p>Café</p>\r\n"
+	const original = `<figure data-doct-artifact="flow"><figcaption>Before</figcaption></figure>`
+	const changed = `<figure data-doct-artifact="flow"><figcaption>After</figcaption></figure>`
+	base := presentationSiteSource(t, nil, "plan.HTM", prefix+original)
+	readerToken, commenterToken := rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	policy := fmt.Sprintf(`{"users":[{"name":"Ray","role":"reader","token":%q},{"name":"Jo","role":"commenter","token":%q}]}`, readerToken, commenterToken)
+	s, _ := protectedPresentationSite(t, base, policy)
+	reader, commenter := login(t, s, readerToken, nil), login(t, s, commenterToken, nil)
+
+	read := func(c *http.Cookie, source bool, status int, versions ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, s.origin+"/api/document", nil)
+		r.AddCookie(c)
+		if source {
+			r.Header.Set("Doct-View", "source")
+			r.Header.Set(session.TechnicalArtifactsHeader, "1")
+		}
+		for _, version := range versions {
+			r.Header.Add(session.HTMLArtifactsHeader, version)
+		}
+		return request(t, s, r, status)
+	}
+	view := func(c *http.Cookie, source bool, versions ...string) session.View {
+		t.Helper()
+		w := read(c, source, http.StatusOK, versions...)
+		var v session.View
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for _, source := range []bool{false, true} {
+		if v := view(commenter, source); v.Markdown != prefix+original || len(v.Artifacts) != 0 {
+			t.Fatalf("older reader stopped receiving ordinary HTML: %+v", v)
+		}
+	}
+	cv, rv := view(commenter, false, "1"), view(reader, false, "1")
+	target := artifact.Target{Kind: "artifact", Artifact: artifact.Ref{Kind: "html-figure", Key: "id:flow"}}
+	if cv.Presentation == nil || cv.Actor == nil || cv.Actor.Role != "commenter" || rv.Actor == nil || rv.Actor.Role != "reader" ||
+		len(cv.Artifacts) != 1 || !reflect.DeepEqual(cv.Artifacts, rv.Artifacts) {
+		t.Fatalf("incorrect protected inventory or authority: %+v / %+v", cv, rv)
+	}
+	entry := cv.Artifacts[0]
+	if entry.Target != target || entry.Start != len(prefix) || entry.End != len(prefix+original) ||
+		len(entry.Elements) != 0 || entry.Image != (artifact.Image{}) ||
+		!strings.Contains(cv.HTML, fmt.Sprintf(`data-doct-html-artifact-start="%d"`, len(prefix))) {
+		t.Fatalf("rendered target disagrees with evidence: %+v, %s", entry, cv.HTML)
+	}
+	req := review.Submission{
+		ReviewID: cv.Presentation.ReviewID, DocumentID: cv.DocumentID, Instance: cv.Instance,
+		Revision: cv.Revision, SubmissionID: rand.Text(),
+		Comments: []review.DraftComment{{Target: target, Start: len(prefix), Quote: original, Body: "Whole figure"}},
+	}
+	before := sidecar(t, s)
+	req.Instance = rv.Instance
+	protectedSubmission(t, s, req, reader, http.StatusForbidden)
+	req.Instance = cv.Instance
+	req.Comments[0].Start--
+	protectedSubmission(t, s, req, commenter, http.StatusBadRequest)
+	req.Comments[0].Start++
+	req.Comments[0].Quote = changed
+	protectedSubmission(t, s, req, commenter, http.StatusBadRequest)
+	if sidecar(t, s) != before {
+		t.Fatal("denied or invalid target altered the review")
+	}
+	req.Comments[0].Quote = original
+	receipt := protectedSubmission(t, s, req, commenter, http.StatusOK)
+	file, err := review.Load(s.path)
+	if err != nil || file.Version != 10 || len(file.Threads) != 1 || len(file.Deliveries) != 1 ||
+		file.Deliveries[0].Items[0].TargetDigest == "" {
+		t.Fatalf("committed artifact lost version or delivery evidence: %+v, %v", file, err)
+	}
+	committed := sidecar(t, s)
+	for _, source := range []bool{false, true} {
+		for _, versions := range [][]string{nil, {"2"}, {"1", "1"}} {
+			w := read(reader, source, http.StatusBadRequest, versions...)
+			if w.Header().Get(session.HTMLArtifactsHeader) != "" ||
+				strings.Contains(w.Body.String(), receipt.ThreadIDs[0]) {
+				t.Fatalf("old client saw unsupported feedback: %s", w.Body)
+			}
+		}
+	}
+
+	const movedPrefix = "<h1>Édité</h1>\r\n" + prefix
+	workspacePrivateFile(t, s.path, movedPrefix+changed)
+	for _, source := range []bool{false, true} {
+		v := view(reader, source, "1")
+		if len(v.Threads) != 1 {
+			t.Fatalf("lost sent discussion: %+v", v.Threads)
+		}
+		th := v.Threads[0]
+		if v.Revision == cv.Revision || th.ID != receipt.ThreadIDs[0] || th.Target != target ||
+			th.Anchor.Start != len(prefix) || th.Anchor.Quote != original || th.OriginalQuote != original ||
+			th.Anchor.Revision != cv.Revision || th.CurrentQuote != changed || th.Location.State != "attached" ||
+			th.Location.Start == nil || *th.Location.Start != len(movedPrefix) ||
+			th.Location.End == nil || *th.Location.End != len(movedPrefix+changed) {
+			t.Fatalf("moved HTML evidence changed across projections: %+v", th)
+		}
+	}
+	if replay := protectedSubmission(t, s, req, commenter, http.StatusOK); !reflect.DeepEqual(replay, receipt) || sidecar(t, s) != committed {
+		t.Fatal("source edit changed the original submission or exact retry")
 	}
 }
 

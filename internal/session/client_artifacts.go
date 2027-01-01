@@ -8,6 +8,7 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -224,10 +225,14 @@ func (v *View) hasTargets() bool {
 
 // Validate the complete authorized projection before filtering it. An older
 // text-only listener has no inventory; never synthesize choices on its behalf.
-func (s remoteSession) checkProjection(v *View, technicalArtifacts bool) (*artifact.Index, error) {
+func (s remoteSession) checkProjection(v *View, technicalArtifacts, htmlArtifacts bool) (*artifact.Index, error) {
 	var index *artifact.Index
 	var source []byte
-	needIndex := technicalArtifacts || v.Artifacts != nil || v.hasTargets()
+	modernIndex := technicalArtifacts
+	if !markdown.IsDocument(v.Path) {
+		modernIndex = htmlArtifacts
+	}
+	needIndex := technicalArtifacts || modernIndex || v.Artifacts != nil || v.hasTargets()
 	if needIndex || v.Questions != nil || v.QuestionScan != "" || v.hasAddresses() {
 		source = []byte(v.Markdown)
 		// openDocument already checked the revision for presentations.
@@ -250,7 +255,7 @@ func (s remoteSession) checkProjection(v *View, technicalArtifacts bool) (*artif
 			}
 		}
 		var err error
-		if technicalArtifacts {
+		if modernIndex {
 			index, err = artifact.FromEntries(v.Path, source, v.Artifacts)
 		} else {
 			index, err = artifact.FromLegacyEntries(v.Path, source, v.Artifacts)
@@ -282,7 +287,8 @@ func (s remoteSession) checkProjection(v *View, technicalArtifacts bool) (*artif
 		if t.Target.IsZero() {
 			continue
 		}
-		if v.DocumentID == "" || !t.validTarget() || !technicalArtifacts && technical.Member(t.Target.Kind) {
+		if v.DocumentID == "" || !t.validTarget() || !technicalArtifacts && technical.Member(t.Target.Kind) ||
+			!htmlArtifacts && artifact.IsHTML(t.Target.Artifact.Kind) {
 			return nil, ErrAccess
 		}
 		loc := index.Locate(t.Target)

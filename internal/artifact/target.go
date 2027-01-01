@@ -70,16 +70,19 @@ func digest(s string) bool {
 func hash(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
 func (ref Ref) valid() bool {
+	isHTML := IsHTML(ref.Kind)
 	switch ref.Kind {
 	case "flowchart", "sequence", "state", "er", "table", "code", "image":
 	default:
-		return false
+		if !isHTML {
+			return false
+		}
 	}
 	if name, named := strings.CutPrefix(ref.Key, "id:"); named {
 		return diagram.ValidName(name)
 	}
 	key, ok := strings.CutPrefix(ref.Key, "sha256:")
-	return ok && digest(key)
+	return !isHTML && ok && digest(key)
 }
 
 func (r Rect) valid() bool {
@@ -138,6 +141,10 @@ func (t Target) ValidateAnchor(a anchor.Anchor) error {
 	ref := t.Artifact
 	named := strings.HasPrefix(ref.Key, "id:")
 	switch {
+	case IsHTML(ref.Kind):
+		if !quotedHTMLArtifact(ref, a.Quote) {
+			return errors.New("HTML artifact does not match original quote")
+		}
 	case ref.Kind == "image":
 		path, ok := markdown.QuotedImage(a.Quote)
 		if !ok {

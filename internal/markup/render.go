@@ -361,11 +361,16 @@ func (f *fragment) tableFrame() bool {
 	return false
 }
 
-// A mapped span directly inside a column grid would occupy a cell even if
-// it represents only indentation. Keep all text inside its actual children.
+// Indentation between column blocks must not create a layout item. Keep
+// meaningful text and its original offsets, including nonbreaking spaces.
 func (f *fragment) columnIndent(raw []byte) bool {
 	n := len(f.open)
-	return n != 0 && f.open[n-1].columns && len(bytes.Trim(raw, " \t\n\r\f")) == 0
+	if n == 0 || !f.open[n-1].columns {
+		return false
+	}
+	const spaces = " \t\n\r\f"
+	raw = bytes.Trim(raw, spaces)
+	return len(raw) == 0 || raw[0] == '&' && strings.Trim(html.UnescapeString(string(raw)), spaces) == ""
 }
 
 func (f *fragment) start(t htmlToken, outline *htmlOutline) {

@@ -116,6 +116,7 @@ sharingTest('read HTML visuals in a protected workspace and its offline export',
   writeFileSync(report, `<h1>Recovery plan</h1>
     <section data-doct-layout="columns"><h2>Handoff</h2>
       <aside data-doct-layout="callout"><p>Check the lease.</p></aside>
+      &#32;
       <aside><p>Record the last write.</p></aside>
     </section>
     <figure data-doct-layout="wide">${illustration}<figcaption>Worker layout</figcaption></figure>
@@ -175,5 +176,6 @@ sharingTest('read HTML visuals in a protected workspace and its offline export',
   const last = await recordWrite.boundingBox();
   expect(last.y).toBeCloseTo(first.y, 0);
   expect(last.x).toBeGreaterThan(first.x);
+  expect(last.x + last.width).toBeCloseTo(section.x + section.width, 0);
   expect(requested.filter(url => url !== copy && !url.startsWith('data:'))).toEqual([]);
 });

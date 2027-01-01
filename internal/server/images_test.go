@@ -178,6 +178,9 @@ func TestImageGrantAdmission(t *testing.T) {
 	if !strings.Contains(v.HTML, "<svg") || strings.Contains(v.HTML, "data:image/") || !strings.Contains(v.HTML, "Panel") {
 		t.Fatal("workspace must render diagrams without access to adjacent files")
 	}
+	for _, path := range []string{"/a/wire.svg", "/d/A/wire.svg"} {
+		ws.call(t, path, "", "", http.StatusNotFound, nil)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ready := func(string) { cancel(); t.Error("advertised a listener with invalid grants") }

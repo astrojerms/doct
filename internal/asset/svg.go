@@ -16,6 +16,10 @@ const (
 	maxSVG      = 512 << 10
 	maxElements = 2048
 	maxDepth    = 16
+
+	// SVGDescriptionPrefixBytes bounds the prefix needed for fallback metadata.
+	SVGDescriptionPrefixBytes = 32 << 10
+	maxSVGDescriptionText     = 2 << 10
 )
 
 var xmlHeader = regexp.MustCompile(`^version\s*=\s*("1\.0"|'1\.0')(\s+encoding\s*=\s*(?i:"utf-8"|'utf-8'))?(\s+standalone\s*=\s*("yes"|'yes'|"no"|'no'))?\s*$`)
@@ -168,6 +172,66 @@ func (img *Image) decodeSVG(data []byte) []byte {
 		img.svgAlt = desc
 	}
 	return out.Bytes()
+}
+
+// SVGDescription reads only complete, plain-text root labels in a bounded
+// prefix. It neither validates the drawing nor resolves any resources.
+func SVGDescription(data []byte) string {
+	dec := xml.NewDecoder(bytes.NewReader(data[:min(len(data), SVGDescriptionPrefixBytes)]))
+	var rootNS, labelTag, desc string
+	var label strings.Builder
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return desc
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch depth {
+			case 0:
+				if t.Name.Local != "svg" || t.Name.Space != "" && t.Name.Space != svgNS {
+					return ""
+				}
+				rootNS = t.Name.Space
+			case 1:
+				if t.Name.Space == rootNS && (t.Name.Local == "title" || t.Name.Local == "desc" && desc == "") {
+					labelTag = t.Name.Local
+				}
+			case 2:
+				labelTag = "" // no nested markup in a plain-text label
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+			if depth == 0 {
+				return desc
+			}
+			if depth == 1 {
+				if labelTag != "" {
+					text := strings.Join(strings.Fields(label.String()), " ")
+					if labelTag == "title" && text != "" {
+						return text
+					}
+					if labelTag == "desc" {
+						desc = text
+					}
+				}
+				labelTag = ""
+				label.Reset()
+			}
+		case xml.CharData:
+			if labelTag != "" {
+				if len(t) > maxSVGDescriptionText-label.Len() {
+					labelTag = ""
+				} else {
+					label.Write(t)
+				}
+			}
+		case xml.Directive, xml.ProcInst:
+			return desc
+		}
+	}
 }
 
 func allowedChild(parent, name string) bool {

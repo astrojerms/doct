@@ -308,6 +308,54 @@ func TestRichHTMLSVGContext(t *testing.T) {
 	}
 }
 
+func TestRichHTMLUnavailableSVGDescription(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, svg, label string
+		validatedBytes           int
+	}{
+		{
+			name:  "unsupported appearance",
+			svg:   `<svg><line stroke-dasharray="5 5"/><desc>Not the title</desc><title> Café &lt;draft&gt; &amp; notes </title></svg>`,
+			label: "Café <draft> & notes",
+		},
+		{
+			name:  "root description",
+			svg:   `<svg><g><title>Shape title</title></g><desc> Overview <![CDATA[<detail>]]> </desc><line stroke-dasharray="5 5"/></svg>`,
+			label: "Overview <detail>",
+		},
+		{
+			name:   "validation attempts exhausted",
+			prefix: strings.Repeat(`<svg><line stroke-dasharray="5 5"/></svg>`, maxHTMLImages),
+			svg:    `<svg><title>Next &amp; last</title></svg>`,
+			label:  "Next & last",
+		},
+		{
+			name:           "validation bytes exhausted",
+			svg:            `<svg><title>Remaining description</title></svg>`,
+			label:          "Remaining description",
+			validatedBytes: asset.MaxBytes,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.prefix + tc.svg + `<p>Following caption</p>`
+			previews := &htmlPreviews{inlineBytes: tc.validatedBytes}
+			var fallbacks int
+			visible, _, runs := inspectProjection(t, source, renderHTML([]byte(source), previews), func(n *html.Node) {
+				switch {
+				case n.Data == "span" && slices.Equal(n.Attr, []html.Attribute{{Key: "class", Val: "doct-html-image-fallback"}}):
+					fallbacks++
+				case n.Data != "p" || len(n.Attr) != 0:
+					t.Fatalf("unexpected markup: %s %v", n.Data, n.Attr)
+				}
+			})
+			want := []run{{strings.Index(source, "Following caption"), "Following caption"}}
+			if fallbacks != 1 || visible != tc.label+"Following caption" || !slices.Equal(runs, want) {
+				t.Fatalf("got %d fallbacks, text %q and mappings %v", fallbacks, visible, runs)
+			}
+		})
+	}
+}
+
 func TestRichHTMLGrantedImagesAndFallbacks(t *testing.T) {
 	img, err := asset.Decode([]byte(`<svg width="20" height="10"><title>File title</title><circle cx="10" cy="5" r="4"/></svg>`))
 	if err != nil {
@@ -374,6 +422,38 @@ func TestRichHTMLLayoutAllowlist(t *testing.T) {
 	want := []string{"aside:doct-html-callout", "section:doct-html-columns", "figure:doct-html-wide"}
 	if !slices.Equal(classes, want) || visible != "AsideSectionFigureWrong elementWrong valueWrong element and authored class" || len(runs) != 6 {
 		t.Fatalf("got layout %v, text %q and mappings %v", classes, visible, runs)
+	}
+}
+
+func TestRichHTMLColumnsKeepOnlyActualChildren(t *testing.T) {
+	const source = "<section data-doct-layout=\"columns\">\r\n" +
+		"  <aside><em>α</em> <strong>β</strong></aside>\n\t" +
+		"<aside><p>Café values</p></aside>\n</section><p>After columns</p>"
+	var columns *html.Node
+	visible, _, runs := inspectProjection(t, source, Rich("report.html", []byte(source), nil), func(n *html.Node) {
+		if n.Data == "section" {
+			columns = n
+		}
+	})
+	if columns == nil {
+		t.Fatal("missing columns")
+	}
+	var children []string
+	for n := columns.FirstChild; n != nil; n = n.NextSibling {
+		children = append(children, n.Data)
+	}
+	if !slices.Equal(children, []string{"aside", "aside"}) {
+		t.Fatalf("unexpected grid children: %q", children)
+	}
+	want := []run{
+		{strings.Index(source, "α"), "α"},
+		{strings.Index(source, " <strong>"), " "},
+		{strings.Index(source, "β"), "β"},
+		{strings.Index(source, "Café"), "Café values"},
+		{strings.Index(source, "After"), "After columns"},
+	}
+	if visible != "α βCafé valuesAfter columns" || !slices.Equal(runs, want) {
+		t.Fatalf("unexpected text %q or source mappings %v", visible, runs)
 	}
 }
 

@@ -1,7 +1,10 @@
 const { expect } = require('@playwright/test');
 const { execFileSync } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { test, painted, checkContrast } = require('./open');
+const { test, gotoReview, painted, checkContrast } = require('./open');
+const { test: sharingTest, user, signIn } = require('./sharing');
 const { useTool } = require('./discussion');
 
 const design = `Compare the handoff.
@@ -103,4 +106,74 @@ test('read and zoom wide examples without widening live or offline prose', { tag
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(pathToFileURL(file).href);
   await inspect(page);
+});
+
+sharingTest('read HTML visuals in a protected workspace and its offline export', { tag: '@journey' }, async ({ session, page, context, workDir }, info) => {
+  const illustration = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="180">
+    <title>Recovery slots</title><rect width="640" height="180" fill="#e6e8ff"/>
+  </svg>`;
+  const report = join(workDir, 'recovery.html');
+  writeFileSync(report, `<h1>Recovery plan</h1>
+    <section data-doct-layout="columns"><h2>Handoff</h2>
+      <aside data-doct-layout="callout"><p>Check the lease.</p></aside>
+      <aside><p>Record the last write.</p></aside>
+    </section>
+    <figure data-doct-layout="wide">${illustration}<figcaption>Worker layout</figcaption></figure>
+    <img src="neighbor.svg" alt="Adjacent sketch">
+    <img src="https://example.invalid/remote-sketch.svg" alt="Remote sketch">`);
+  writeFileSync(join(workDir, 'neighbor.svg'), illustration);
+  const { document_id: id } = session.cli('init', report);
+  session.run('workspace', workDir, 'init', 'recovery.html');
+  const jo = { ...user('Jo', 'reader'), documents: [id] };
+  const origin = await session.start([jo], [], workDir);
+
+  const requested = [];
+  page.on('request', request => requested.push(request.url()));
+  const article = page.getByRole('article', { name: 'Document' });
+  const visual = article.getByRole('img', { name: 'Recovery slots', exact: true });
+  const checkLease = article.locator('aside').filter({ hasText: 'Check the lease.' });
+  const recordWrite = article.locator('aside').filter({ hasText: 'Record the last write.' });
+  async function inspectPhone() {
+    await expect(visual).toBeVisible();
+    await expect.poll(() => visual.evaluate(el => [el.naturalWidth, el.naturalHeight])).toEqual([640, 180]);
+    await expect(visual).toHaveAttribute('width', '640');
+    await expect(visual).toHaveAttribute('height', '180');
+    const { width, height } = await visual.boundingBox();
+    const figure = await article.getByRole('figure').boundingBox();
+    expect(width).toBeCloseTo(figure.width, 0);
+    expect(width).toBeLessThan(320);
+    expect(height / width).toBeCloseTo(180 / 640);
+    await expect(article.getByText('Worker layout')).toBeVisible();
+    await expect(article.getByText('Adjacent sketch', { exact: true })).toBeVisible();
+    await expect(article.getByText('Remote sketch', { exact: true })).toBeVisible();
+    await expect(article.getByRole('img')).toHaveCount(1);
+    await expect(checkLease).toHaveCSS('border-top-style', 'solid');
+    expect((await recordWrite.boundingBox()).y).toBeGreaterThan((await checkLease.boundingBox()).y);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  }
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  await gotoReview(page, origin);
+  await signIn(page, jo);
+  await page.locator('#workspace-results button[data-document-id]').filter({ hasText: 'recovery.html' }).click();
+  await inspectPhone();
+  expect(requested.some(url => /(?:neighbor|remote-sketch)\.svg/.test(url))).toBe(false);
+
+  const file = info.outputPath('copy.html');
+  session.run('export', report, '--html', '-o', file);
+  await page.goto('about:blank');
+  await context.setOffline(true);
+  requested.length = 0;
+  const copy = pathToFileURL(file).href;
+  await page.goto(copy);
+  await inspectPhone();
+  await page.setViewportSize({ width: 1240, height: 800 });
+  const section = await article.locator('section').boundingBox();
+  const heading = await article.getByRole('heading', { name: 'Handoff' }).boundingBox();
+  expect(heading.width).toBeCloseTo(section.width, 0);
+  const first = await checkLease.boundingBox();
+  const last = await recordWrite.boundingBox();
+  expect(last.y).toBeCloseTo(first.y, 0);
+  expect(last.x).toBeGreaterThan(first.x);
+  expect(requested.filter(url => url !== copy && !url.startsWith('data:'))).toEqual([]);
 });

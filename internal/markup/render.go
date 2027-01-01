@@ -45,7 +45,7 @@ func renderHTML(source []byte, previews *htmlPreviews) string {
 			continue
 		}
 		if t.text != nil {
-			if !f.tableFrame() {
+			if !f.tableFrame() && !f.columnIndent(t.text) {
 				f.text(t.start, t.text)
 			}
 			continue
@@ -307,14 +307,19 @@ func htmlIntegrationPoint(parent, tag atom.Atom, annotationHTML bool) bool {
 // letting an unmatched tag close a container belonging to the host page.
 type fragment struct {
 	out  strings.Builder
-	open []string
+	open []htmlFrame
+}
+
+type htmlFrame struct {
+	tag     string
+	columns bool
 }
 
 func (f *fragment) closeTo(n int) {
 	for len(f.open) > n {
 		i := len(f.open) - 1
 		f.out.WriteString("</")
-		f.out.WriteString(f.open[i])
+		f.out.WriteString(f.open[i].tag)
 		f.out.WriteByte('>')
 		f.open = f.open[:i]
 	}
@@ -322,7 +327,7 @@ func (f *fragment) closeTo(n int) {
 
 func (f *fragment) end(tag string) {
 	for i := len(f.open) - 1; i >= 0; i-- {
-		if f.open[i] == tag {
+		if f.open[i].tag == tag {
 			f.closeTo(i)
 			return
 		}
@@ -333,11 +338,11 @@ func (f *fragment) end(tag string) {
 // emit it inside a matching container, without crossing a nested table.
 func (f *fragment) parent(tags ...string) bool {
 	for i := len(f.open) - 1; i >= 0; i-- {
-		if slices.Contains(tags, f.open[i]) {
+		if slices.Contains(tags, f.open[i].tag) {
 			f.closeTo(i + 1)
 			return true
 		}
-		if f.open[i] == "table" {
+		if f.open[i].tag == "table" {
 			break
 		}
 	}
@@ -348,12 +353,19 @@ func (f *fragment) parent(tags ...string) bool {
 // table. That would break source ordering, even for indentation whitespace.
 func (f *fragment) tableFrame() bool {
 	if n := len(f.open); n != 0 {
-		switch f.open[n-1] {
+		switch f.open[n-1].tag {
 		case "table", "thead", "tbody", "tfoot", "tr":
 			return true
 		}
 	}
 	return false
+}
+
+// A mapped span directly inside a column grid would occupy a cell even if
+// it represents only indentation. Keep all text inside its actual children.
+func (f *fragment) columnIndent(raw []byte) bool {
+	n := len(f.open)
+	return n != 0 && f.open[n-1].columns && len(bytes.Trim(raw, " \t\n\r\f")) == 0
 }
 
 func (f *fragment) start(t htmlToken, outline *htmlOutline) {
@@ -424,7 +436,7 @@ func (f *fragment) start(t htmlToken, outline *htmlOutline) {
 	}
 	f.out.WriteByte('>')
 	if tag != "br" && tag != "hr" {
-		f.open = append(f.open, tag)
+		f.open = append(f.open, htmlFrame{tag: tag, columns: t.layout == "doct-html-columns"})
 	}
 }
 
@@ -432,29 +444,42 @@ const (
 	maxHTMLImageBytes  = 24 << 20 // encoded data URLs, including repeats
 	maxHTMLImagePixels = 64 << 20
 	maxHTMLImages      = 128
+
+	maxHTMLDescriptionScan   = 8 << 20
+	maxHTMLDescriptionOutput = 64 << 10
+	htmlFallbackStart        = `<span class="doct-html-image-fallback">`
+	htmlFallbackEnd          = `</span>`
 )
 
 type htmlPreviews struct {
-	images                      asset.Set
-	placements, bytes, pixels   int
-	inlineBytes, inlineAttempts int
+	images                             asset.Set
+	placements, bytes, pixels          int
+	inlineBytes, inlineAttempts        int
+	descriptionScanned, descriptionOut int
 }
 
 func (p *htmlPreviews) write(out *strings.Builder, t htmlToken, source []byte) {
 	alt := t.alt
 	var img asset.Image
 	if t.svgEnd != 0 {
-		size := t.svgEnd - t.start
+		candidate := source[t.start:t.svgEnd]
 		// Bound even the attempted validations that produce no preview.
-		if p.inlineAttempts == maxHTMLImages || size > asset.MaxBytes-p.inlineBytes {
-			return
+		if p.inlineAttempts < maxHTMLImages && len(candidate) <= asset.MaxBytes-p.inlineBytes {
+			p.inlineAttempts++
+			p.inlineBytes += len(candidate)
+			// Decode original bytes, not the tokenizer's mutable buffer.
+			img, _ = asset.Decode(candidate)
 		}
-		p.inlineAttempts++
-		p.inlineBytes += size
-		// Decode original source bytes, not the tokenizer's mutable buffer.
-		// The asset decoder validates and re-encodes the entire candidate.
-		img, _ = asset.Decode(source[t.start:t.svgEnd])
-		alt = img.SVGAlt()
+		if img.DataURL() != "" {
+			alt = img.SVGAlt()
+		} else if p.descriptionOut < maxHTMLDescriptionOutput {
+			// Description-only extraction never attempts image admission.
+			n := min(len(candidate), asset.SVGDescriptionPrefixBytes, maxHTMLDescriptionScan-p.descriptionScanned)
+			if n != 0 {
+				p.descriptionScanned += n
+				alt = asset.SVGDescription(candidate[:n])
+			}
+		}
 	} else if t.src != "" {
 		img = p.images[t.src]
 	}
@@ -464,9 +489,17 @@ func (p *htmlPreviews) write(out *strings.Builder, t htmlToken, source []byte) {
 	if url == "" || p.placements == maxHTMLImages || len(url) > maxHTMLImageBytes-p.bytes ||
 		pixels > maxHTMLImagePixels-p.pixels || t.svgEnd == 0 && !asset.ValidPath(t.src) {
 		if alt != "" {
-			out.WriteString(`<span class="doct-html-image-fallback">`)
-			out.WriteString(html.EscapeString(alt))
-			out.WriteString("</span>")
+			escaped := html.EscapeString(alt)
+			if t.svgEnd != 0 && url == "" {
+				size := len(htmlFallbackStart) + len(escaped) + len(htmlFallbackEnd)
+				if size > maxHTMLDescriptionOutput-p.descriptionOut {
+					return
+				}
+				p.descriptionOut += size
+			}
+			out.WriteString(htmlFallbackStart)
+			out.WriteString(escaped)
+			out.WriteString(htmlFallbackEnd)
 		}
 		return
 	}

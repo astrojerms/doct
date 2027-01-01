@@ -43,7 +43,8 @@ func inspectProjection(t *testing.T, source, fragment string, check func(*html.N
 		case html.TextNode:
 			visible.WriteString(node.Data)
 		case html.ElementNode:
-			if node.Data != "span" || node.FirstChild == nil {
+			mapped := node.Data == "span" && node.FirstChild != nil && len(node.Attr) == 1 && node.Attr[0].Key == "data-start"
+			if !mapped {
 				if check != nil {
 					check(node)
 				} else if node.Data == "span" || len(node.Attr) != 0 {
@@ -53,9 +54,6 @@ func inspectProjection(t *testing.T, source, fragment string, check func(*html.N
 					tags = append(tags, node.Data)
 				}
 				continue
-			}
-			if len(node.Attr) != 1 || node.Attr[0].Key != "data-start" {
-				t.Fatalf("unexpected span attributes: %v", node.Attr)
 			}
 			text := node.FirstChild
 			if text == nil || text.Type != html.TextNode || text.NextSibling != nil || text.Data == "" {
@@ -237,19 +235,174 @@ func TestMalformedHTML(t *testing.T) {
 	}
 }
 
-func TestRichResourcesStayInMarkdown(t *testing.T) {
-	image, err := asset.Decode([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>`))
+func TestRichHTMLInlineSVG(t *testing.T) {
+	const svg = `<svg viewBox="0 0 12 8"><desc>Full description</desc>` +
+		`<title> Café <![CDATA[& queue > </title></svg>]]> &quot;A&quot; </title><!-- omitted -->` +
+		`<text x="2" y="5" font-family="sans-serif">Drawing glyphs</text></svg>`
+	const descOnly = `<svg width="6" height="3"><g><title>Shape title</title></g><desc>Diagram description</desc></svg>`
+	const unnamed = `<svg width="4" height="2"/>`
+	source := "\ufeff<p>Before é</p><figure>" + svg + "<figcaption>Caption</figcaption></figure>" + descOnly + unnamed + "<p>After</p>"
+	drawings := []string{svg, descOnly, unnamed}
+	alts := []string{`Café & queue > </title></svg> "A"`, "Diagram description", "SVG image"}
+	widths, heights := []string{"12", "6", "4"}, []string{"8", "3", "2"}
+	var count int
+	visible, _, runs := inspectProjection(t, source, Rich("report.HTML", []byte(source), nil), func(n *html.Node) {
+		if n.Data != "img" {
+			if len(n.Attr) != 0 || n.Data == "svg" {
+				t.Fatalf("unexpected SVG projection: %s %v", n.Data, n.Attr)
+			}
+			return
+		}
+		if count == len(drawings) {
+			t.Fatal("unexpected extra image")
+		}
+		img, err := asset.Decode([]byte(drawings[count]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHTMLImage(t, n, img.DataURL(), alts[count], widths[count], heights[count])
+		count++
+	})
+	want := []run{{strings.Index(source, "Before"), "Before é"}, {strings.Index(source, "Caption"), "Caption"}, {strings.Index(source, "After"), "After"}}
+	if count != len(drawings) || visible != "Before éCaptionAfter" || !slices.Equal(runs, want) {
+		t.Fatalf("got %d images, text %q and mappings %v", count, visible, runs)
+	}
+	plain, _, plainRuns := inspect(t, source, Render("report.HTML", []byte(source)))
+	if plain != visible || !slices.Equal(plainRuns, want) {
+		t.Fatalf("plain rendering lost source evidence: %q %v", plain, plainRuns)
+	}
+}
+
+func TestRichHTMLSVGContext(t *testing.T) {
+	const svg = `<svg><title>Diagram</title><rect width="2" height="2"/></svg>`
+	for _, tc := range []struct{ name, ignored string }{
+		{"comment", `<!--` + svg + `-->`},
+		{"attribute", `<div data-example='` + svg + `'></div>`},
+		{"raw text", `<style>/*` + svg + `*/</style>`},
+		{"RCDATA", `<textarea>` + svg + `</textarea>`},
+		{"template", `<template><figure>` + svg + `</figure></template>`},
+		{"button", `<button>` + svg + `</button>`},
+		{"math integration", `<math><mtext>` + svg + `</mtext></math>`},
+		{"foreign integration", `<svg><foreignObject>` + svg + `</foreignObject></svg>`},
+		{"foreign CDATA", `<svg><![CDATA[` + svg + `]]></svg>`},
+		{"outline", `<nav data-doct-outline>` + svg + `</nav>`},
+		{"malformed", `<svg><g></svg>`},
+		{"unsupported styles", `<svg><line stroke-dasharray="5 5"/></svg><svg><text font-family="system-ui, sans-serif">Hidden</text></svg>`},
+		{"pixel limit", `<svg viewBox="0 0 8192 8192"/>`},
+		{"path limit", `<svg><path d="` + strings.Repeat(`M0 0 `, 8193) + `"/></svg>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.ignored + svg + `<p>Next</p>`
+			var images int
+			visible, _, runs := inspectProjection(t, source, Rich("report.html", []byte(source), nil), func(n *html.Node) {
+				if n.Data == "img" {
+					images++
+				} else if n.Data == "svg" || len(n.Attr) != 0 {
+					t.Fatalf("unexpected markup: %s %v", n.Data, n.Attr)
+				}
+			})
+			if images != 1 || visible != "Next" || !slices.Equal(runs, []run{{strings.Index(source, "Next"), "Next"}}) {
+				t.Fatalf("got %d images, text %q and mappings %v", images, visible, runs)
+			}
+		})
+	}
+}
+
+func TestRichHTMLGrantedImagesAndFallbacks(t *testing.T) {
+	img, err := asset.Decode([]byte(`<svg width="20" height="10"><title>File title</title><circle cx="10" cy="5" r="4"/></svg>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := asset.Set{"design/Café 1.svg": img, "https://example.invalid/diagram.svg": img, "../diagram.svg": img}
+	const source = `<figure><picture><source srcset="different.svg"><IMG SRC="design/Caf&#233; 1.svg" SRCSET="different.svg" ` +
+		`style="color:red" width="9999" height="9999" title="Other name" ALT='Plan &amp; &quot;notes&quot;' alt="Duplicate"></picture>` +
+		`<figcaption>Exact caption</figcaption></figure>` +
+		`<img src="design/Café 1.svg" alt=""><img src="missing.svg" src="design/Café 1.svg" alt="Missing &lt;draft&gt;">` +
+		`<img src="design/café 1.svg" alt="Different case"><img src="./design/Café 1.svg" alt="Different spelling">` +
+		`<img src="https://example.invalid/diagram.svg" alt="Remote"><img src="../diagram.svg" alt="Outside">` +
+		`<img srcset="design/Café 1.svg" alt="Source set"><img src="missing.svg" alt="" alt="Duplicate"><p>Next</p>`
+	wantAlts := []string{`Plan & "notes"`, ""}
+	var images, fallbacks int
+	visible, _, runs := inspectProjection(t, source, Rich("report.htm", []byte(source), grants), func(n *html.Node) {
+		switch {
+		case n.Data == "img" && images < len(wantAlts):
+			assertHTMLImage(t, n, img.DataURL(), wantAlts[images], "20", "10")
+			images++
+		case n.Data == "span" && slices.Equal(n.Attr, []html.Attribute{{Key: "class", Val: "doct-html-image-fallback"}}):
+			fallbacks++
+		case len(n.Attr) != 0 || n.Data == "picture" || n.Data == "source" || n.Data == "img":
+			t.Fatalf("unexpected image markup: %s %v", n.Data, n.Attr)
+		}
+	})
+	want := []run{{strings.Index(source, "Exact caption"), "Exact caption"}, {strings.Index(source, "Next"), "Next"}}
+	if images != 2 || fallbacks != 6 || visible != "Exact captionMissing <draft>Different caseDifferent spellingRemoteOutsideSource setNext" || !slices.Equal(runs, want) {
+		t.Fatalf("got %d images, %d fallbacks, text %q, mappings %v", images, fallbacks, visible, runs)
+	}
+	plain, _, _ := inspect(t, source, Render("report.htm", []byte(source)))
+	if plain != "Exact captionNext" {
+		t.Fatalf("unexpected terminal text: %q", plain)
+	}
+}
+
+func assertHTMLImage(t *testing.T, n *html.Node, url, alt, width, height string) {
+	t.Helper()
+	want := []html.Attribute{{Key: "class", Val: "doct-html-image"}, {Key: "src", Val: url}, {Key: "width", Val: width}, {Key: "height", Val: height}, {Key: "alt", Val: alt}}
+	if len(n.Attr) != len(want) {
+		t.Fatalf("unexpected image attributes: %v", n.Attr)
+	}
+	for _, a := range want {
+		if !slices.Contains(n.Attr, a) {
+			t.Fatalf("incorrect image attribute %q: %v", a.Key, n.Attr)
+		}
+	}
+}
+
+func TestRichHTMLLayoutAllowlist(t *testing.T) {
+	const source = `<aside class="other" data-doct-layout="callout">Aside</aside>` +
+		`<section data-doct-layout="columns">Section</section><figure data-doct-layout="wide">Figure</figure>` +
+		`<section data-doct-layout="callout">Wrong element</section><aside data-doct-layout="unknown" data-doct-layout="callout">Wrong value</aside>` +
+		`<div class="doct-html-columns" data-doct-layout="columns">Wrong element and authored class</div>`
+	var classes []string
+	visible, _, runs := inspectProjection(t, source, Rich("report.html", []byte(source), nil), func(n *html.Node) {
+		for _, a := range n.Attr {
+			if a.Key != "class" {
+				t.Fatalf("unexpected layout attribute: %v", a)
+			}
+			classes = append(classes, n.Data+":"+a.Val)
+		}
+	})
+	want := []string{"aside:doct-html-callout", "section:doct-html-columns", "figure:doct-html-wide"}
+	if !slices.Equal(classes, want) || visible != "AsideSectionFigureWrong elementWrong valueWrong element and authored class" || len(runs) != 6 {
+		t.Fatalf("got layout %v, text %q and mappings %v", classes, visible, runs)
+	}
+}
+
+func TestRichHTMLImageBudget(t *testing.T) {
+	const drawing = `<svg width="4096" height="4096"><title>Panel</title></svg>`
+	source := strings.Repeat(drawing, 5) + `<p>Next</p>`
+	var images, fallbacks int
+	visible, _, runs := inspectProjection(t, source, Rich("report.html", []byte(source), nil), func(n *html.Node) {
+		switch {
+		case n.Data == "img":
+			images++
+		case n.Data == "span" && slices.Equal(n.Attr, []html.Attribute{{Key: "class", Val: "doct-html-image-fallback"}}):
+			fallbacks++
+		case len(n.Attr) != 0:
+			t.Fatalf("unexpected markup: %s %v", n.Data, n.Attr)
+		}
+	})
+	if images != 4 || fallbacks != 1 || visible != "PanelNext" || !slices.Equal(runs, []run{{strings.Index(source, "Next"), "Next"}}) {
+		t.Fatalf("got %d images, %d fallbacks, text %q and mappings %v after exhausting the budget", images, fallbacks, visible, runs)
+	}
+}
+
+func TestRichMarkdownDoesNotUseHTMLImageReferences(t *testing.T) {
+	image, err := asset.Decode([]byte(`<svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	images := asset.Set{"plan.svg": image}
 	source := []byte("![Plan](plan.svg)\n\n~~~mermaid\ngraph LR\nA --> B\n~~~\n\n<img src=\"plan.svg\">\n\n<pre data-artifact-start=\"99\" data-element=\"1\">forged</pre>")
-	for _, path := range []string{"report.HtM", "report.HTML"} {
-		got := Rich(path, source, images)
-		if got != Render(path, source) || strings.Contains(got, image.DataURL()) || strings.Contains(got, "<img") || strings.Contains(got, "<svg") || strings.Contains(got, "data-artifact-start") || strings.Contains(got, "data-element") {
-			t.Fatalf("%s: HTML review gained access to Markdown resources", path)
-		}
-	}
 	got := Rich("report.html.md", source, images)
 	if strings.Count(got, image.DataURL()) != 1 || !strings.Contains(got, "<svg") || strings.Count(got, "data-artifact-start=") != 2 {
 		t.Fatal("Markdown view must draw the diagram and embed only the Markdown image")

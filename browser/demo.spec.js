@@ -82,6 +82,9 @@ for (const html of [false, true]) test(`send a first inline comment from doct de
         const retry = page.getByRole('heading', { name: 'After a failed job' });
         await expect(page.locator('#document section').filter({ has: retry })).toBeFocused();
         await expect(retry).toBeInViewport();
+        const timeline = page.getByRole('img', { name: 'Retry timeline: failure, wait thirty seconds, then retry' });
+        await expect(timeline).toBeVisible();
+        await expect.poll(() => timeline.evaluate(el => el.naturalWidth)).toBe(480);
       } else await reviewer.fill(author);
       await selectPassage(page, quote);
       await button(page, 'Comment').click();

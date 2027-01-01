@@ -211,7 +211,7 @@ Choose HTML for someone who doesn't need to reply or import changes. The
 page requires no server or companion files. It doesn't run source scripts
 or fetch external resources.
 
-1. Check what you want to disclose. For Markdown, repeat `--asset RELATIVE`
+1. Check what you want to disclose. For Markdown or HTML, repeat `--asset RELATIVE`
    on `export --html` or `serve` for each approved PNG, JPEG, or passive SVG.
    Strip sensitive metadata before granting files. Only referenced, granted
    images can appear. A bad grant stops the command. Omit it to show the
@@ -313,10 +313,27 @@ updates without a source revision change, disclosures keep their state
 in the current tab.
 
 This is a passive preview, not a working website. Doct doesn't run authored
-scripts, apply authored CSS, render inline SVG, or load authored resources.
-It uses the outline marker, fragment links, and target IDs only to build
-local navigation. It doesn't copy arbitrary source attributes or turn
-source URLs into active links.
+scripts or CSS, fetch remote resources, or turn source URLs into active links.
+
+For figures, use inline `<svg>` with a `<title>` and a `<figcaption>` outside
+the SVG. Doct renders supported SVG as an image without copying its markup
+to the page. Use basic shapes, paths, and text with a `viewBox`; choose
+`serif`, `sans-serif`, or `monospace` rather than a font stack. Use solid
+strokes or draw separate segments instead of using `stroke-dasharray`.
+Scripts, animation, external references, and other unsupported SVG features
+prevent the image from rendering. Keep the caption useful on its own.
+
+For local PNG, JPEG, and passive SVG files, use `<img src="img/worker.svg"
+alt="Worker slots">` and pass `--asset img/worker.svg` when you serve, present,
+resume, or export the in-place HTML file. Use an exact portable path relative
+to the HTML file. Without a grant, the image doesn't load; its description
+and any caption stay readable. Author HTML so the surrounding text stands
+on its own. An invalid grant prevents the command from starting.
+
+To vary the layout, use `data-doct-layout="wide"` on a figure,
+`data-doct-layout="callout"` on an aside, or `data-doct-layout="columns"` on
+a section containing blocks to lay out side by side. Columns stack on
+narrow screens. Other values have no effect.
 
 ### What a comment records
 
@@ -337,8 +354,8 @@ For private queues and submitted rounds with an agent, use
 [`doct present plan.htm`](../reference/presentations.md#command-guide)
 instead of `serve`. The same source visibility and selection rules apply.
 In the [HTML presentation view](browser.md#review-an-html-presentation),
-use **Comments** to open the discussion when you need it. An HTML
-presentation doesn't take `--asset` grants.
+use **Comments** to open the discussion when you need it. For an in-place
+presentation, pass a fresh `--asset` grant each time you start or resume it.
 
 ## Merge sidecars with Git
 

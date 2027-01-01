@@ -73,6 +73,21 @@ const demoHTML = `<!doctype html>
   <h2>After a failed job</h2>
   <p>Retry failed jobs after 30 seconds.</p>
   <p>The delay gives a short outage time to clear. After two failed retries, stop retrying and notify the operator.</p>
+  <figure data-doct-layout="wide">
+    <svg viewBox="0 0 480 104">
+      <title>Retry timeline: failure, wait thirty seconds, then retry</title>
+      <rect x="0" y="0" width="480" height="104" fill="#eef2f5"/>
+      <path d="M58 55H424" stroke="#41586c" stroke-width="2"/>
+      <circle cx="58" cy="55" r="8" fill="#41586c"/>
+      <circle cx="424" cy="55" r="8" fill="#276348"/>
+      <g fill="#253441" font-family="sans-serif" font-size="18" text-anchor="middle">
+        <text x="58" y="84">Failure</text>
+        <text x="241" y="36">30 s</text>
+        <text x="424" y="84">Retry</text>
+      </g>
+    </svg>
+    <figcaption>Time between a failed job and its first retry.</figcaption>
+  </figure>
 </section>
 </body>
 </html>

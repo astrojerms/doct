@@ -23,7 +23,8 @@ their open loopback listeners have no login.
   HTML comments and anything else omitted from the passive preview. Don't
   include private interview notes or other material the audience shouldn't
   read. The preview doesn't run authored scripts, apply authored CSS, or
-  load authored resources.
+  fetch external resources. It can display validated inline SVG and explicitly
+  granted local images. Review any granted image before sharing it, too.
 
 This is direct HTTPS. Doct doesn't configure Tailscale, DNS, certificates,
 trust on the phone, or network rules. Don't use a reverse proxy, Tailscale

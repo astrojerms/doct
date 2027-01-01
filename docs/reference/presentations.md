@@ -66,25 +66,26 @@ document, use `present`:
 
 An HTML presentation is a review of the source, not a working website.
 The browser preview doesn't execute scripts, apply authored CSS, run
-widgets, or load resources from the HTML. HTML supports text comments
+widgets, or fetch external resources. The preview can show validated inline
+SVG and explicitly granted local images. HTML supports text comments
 and replies, not structured targets or design answers. **Live clients
 can read the entire original HTML**, including text omitted from the
 preview. Use the [HTML report walkthrough](../getting-started/working-with-agents.md#review-an-interview-report-in-html).
 
 ### Image access
 
-With v0.12.0 or later, [present an illustrated design](../guides/diagrams-and-images.md)
-using `doct present design.md --asset img/plan.png`. Only in-place Markdown
-accepts images. An asset grant on HTML fails. Choose again on every
-`resume`, relative to the bound file, not your current directory.
+For in-place Markdown or HTML, repeat `--asset` for each approved local PNG,
+JPEG, or passive SVG, as in `doct present design.html --asset img/plan.png`.
+Choose again on every `resume`, relative to the bound file, not your current
+directory. Inline passive SVG in HTML doesn't require a separate grant.
 Without grants, readers get descriptions.
 A missing or unsafe grant prevents startup; it won't create or reactivate
 a presentation. Diagrams and code need no grants, even over stdin.
 
 The `present --wait` and `resume --wait` streams use that listener's image
 snapshot. Separate `feedback` and bound `mcp` invocations don't inherit it:
-repeat `--asset` for each independently approved image, only for an
-in-place Markdown presentation. No image arguments on MCP calls. A path in
+repeat `--asset` for each independently approved image for the command that
+needs it. No image arguments on MCP calls. A path in
 feedback is evidence, never permission to open a file.
 
 ### Listener and output

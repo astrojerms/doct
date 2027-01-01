@@ -9,7 +9,6 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
-	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -233,7 +232,7 @@ func (l *Lease) BindImages(assets ...string) error {
 	}
 	// Persistent stdin is managed too. A promoted file now has its own
 	// verified directory outside the registry.
-	if l.managedName != "" || !markdown.IsDocument(l.Path) {
+	if l.managedName != "" {
 		return errManagedAssets
 	}
 	images, err := portable.BoundImages(l.root, l.Path, assets)

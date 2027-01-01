@@ -20,16 +20,18 @@ const test = base.extend({
     const access = join(tools.dir, `${workDir.split('/').at(-1)}.json`);
     const source = '<h1>Queue report</h1>\n<p>One worker waits. Café: <strong>worker</strong> owns its writes.</p>\n';
     let server, lines, protectedMode;
-    function start(users, { wait = true, content = source } = {}) {
+    function start(users, { wait = true, content = source, assets = {} } = {}) {
       protectedMode = Boolean(users);
       writeFileSync(path, content);
       if (protectedMode) writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
-      return launch(['present', path], '127.0.0.1:0', wait);
+      for (const [name, bytes] of Object.entries(assets)) writeFileSync(join(workDir, name), bytes);
+      return launch(['present', path, ...Object.keys(assets).map(name => `--asset=${name}`)], '127.0.0.1:0', wait);
     }
     async function resume(ready) {
       await stop();
       const reopened = await launch(['resume', ready.review_id], `127.0.0.1:${new URL(ready.url).port}`, true);
       expect(reopened).toMatchObject({ url: ready.url, review_id: ready.review_id });
+      return reopened;
     }
     async function launch(command, addr, wait) {
       const tls = protectedMode ? ['--public-host', 'localhost', '--access', access, '--cert', tools.cert, '--key', tools.key] : [];
@@ -145,6 +147,55 @@ test('review an exact HTML paragraph by keyboard, then return to reading after a
   await close.press('Enter');
   await expect(page.locator('#threads')).toBeHidden();
   await expect(comments).toBeFocused();
+});
+
+test('protected HTML renders admitted visual content without requesting authored URLs @journey', async ({ page, protectedReview }, info) => {
+  const jo = user('Jo', 'reader');
+  const image = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 180">' +
+    '<title>Worker slots</title><rect x="0" y="0" width="640" height="180" fill="#e6e8ff"/>' +
+    '<g fill="#3837a1"><rect x="20" y="20" width="160" height="140" rx="9"/>' +
+    '<rect x="460" y="20" width="160" height="140" rx="9"/></g></svg>';
+  const ready = await protectedReview.start([jo], {
+    wait: false,
+    content: `<h1>Worker recovery</h1>
+      <figure data-doct-layout="wide">${image}<figcaption>The middle slot is empty.</figcaption></figure>
+      <section data-doct-layout="columns"><aside data-doct-layout="callout"><p>Observed: A and C</p></aside>
+        <aside><p>Desired: A, B, and C</p></aside></section>
+      <figure><img src="allowed.svg" alt="Granted worker slots"></figure>
+      <figure><img src="not-granted.svg" alt="No grant for this diagram"><figcaption>Use the caption when unavailable.</figcaption></figure>
+      <img src="https://example.invalid/remote-diagram.svg" alt="Remote diagram">`,
+    assets: { 'allowed.svg': image },
+  });
+  const requested = [];
+  page.on('request', req => requested.push(req.url()));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const report = page.getByRole('article', { name: 'Document' });
+  for (const name of ['Worker slots', 'Granted worker slots']) {
+    const visual = report.getByRole('img', { name, exact: true });
+    await expect(visual).toBeVisible();
+    await expect.poll(() => visual.evaluate(el => el.naturalWidth)).toBe(640);
+  }
+  await expect(report.locator('svg')).toHaveCount(0);
+  await expect(report.getByText('The middle slot is empty.')).toBeVisible();
+  await expect(report.getByText('Use the caption when unavailable.')).toBeVisible();
+  await expect(report.getByRole('img')).toHaveCount(2);
+  expect(requested.some(url => /(?:not-granted|remote-diagram|allowed)\.svg/.test(url))).toBe(false);
+  const columns = report.locator('.doct-html-columns > aside');
+  expect(await columns.nth(1).evaluate(el => el.offsetTop)).toBeGreaterThan(await columns.nth(0).evaluate(el => el.offsetTop));
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.screenshot({ path: info.outputPath('reconciler-visual-mobile.png') });
+  await page.setViewportSize({ width: 1240, height: 820 });
+  expect(await columns.nth(1).evaluate(el => el.offsetTop)).toBe(await columns.nth(0).evaluate(el => el.offsetTop));
+
+  const resumed = await protectedReview.resume(ready);
+  expect(resumed.revision).toBe(ready.revision);
+  await gotoReview(page, resumed.url);
+  await signIn(page, jo);
+  await expect(report.getByRole('img', { name: 'Worker slots', exact: true })).toBeVisible();
+  await expect(report.getByRole('img', { name: 'Granted worker slots' })).toHaveCount(0);
+  await expect(report.getByText('Granted worker slots', { exact: true })).toBeVisible();
 });
 
 test('a protected HTML reader opens on the document without enabled comment actions @journey', async ({ page, protectedReview }, info) => {

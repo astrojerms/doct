@@ -71,9 +71,15 @@ func ValidImageNames(document string, names []string) bool {
 	return validImageNames(document, names, pathcheck.PrivateImage)
 }
 
-// ValidCheckpointImageNames checks stored evidence, not permission to read
-// those names from disk.
+// ValidCheckpointImageNames checks stored Markdown evidence, not permission
+// to read those names from disk.
 func ValidCheckpointImageNames(document string, names []string) bool {
+	if len(names) != 0 {
+		switch strings.ToLower(filepath.Ext(document)) {
+		case ".htm", ".html":
+			return false
+		}
+	}
 	return validImageNames(document, names, pathcheck.PrivateCheckpointImage)
 }
 
@@ -82,10 +88,6 @@ func validImageNames(document string, names []string, private func(string) bool)
 		return true
 	}
 	if len(names) > MaxImages || !filepath.IsAbs(document) {
-		return false
-	}
-	switch strings.ToLower(filepath.Ext(document)) {
-	case ".htm", ".html":
 		return false
 	}
 	dir, base := filepath.Split(document)
@@ -161,7 +163,7 @@ func decodeImages(names []string, read func(int, int64) ([]byte, error)) (asset.
 }
 
 // Compare portable spellings without changing the exact names used for
-// filesystem access and Markdown lookup.
+// filesystem access and document lookup.
 func imageKey(name string) string {
 	return pathcheck.Fold(norm.NFD.String(name))
 }

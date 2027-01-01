@@ -34,8 +34,8 @@ func ValidPath(name string) bool {
 type Set map[string]Image
 
 type Image struct {
-	url, digest   string
-	width, height int
+	url, digest, svgAlt string
+	width, height       int
 }
 
 func (i Image) DataURL() string { return i.url }
@@ -48,6 +48,9 @@ func (i Image) SHA256() string { return strings.TrimPrefix(i.digest, "sha256:") 
 
 // Dimensions returns the display size after applying image orientation.
 func (i Image) Dimensions() (int, int) { return i.width, i.height }
+
+// SVGAlt returns the admitted root SVG title, or its description if untitled.
+func (i Image) SVGAlt() string { return i.svgAlt }
 
 func dimensions(w, h int) bool {
 	return w > 0 && h > 0 && w <= maxSide && h <= maxSide && w*h <= maxPixels

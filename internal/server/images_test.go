@@ -22,12 +22,25 @@ import (
 const wireframe = `<svg xmlns="http://www.w3.org/2000/svg" width="90" height="40"><rect x="1" y="1" width="88" height="38" fill="#eeddcc"/></svg>`
 
 func TestProtectedImageSnapshot(t *testing.T) {
+	t.Run("Markdown", func(t *testing.T) {
+		testProtectedImageSnapshot(t, "plan.md",
+			"![Panel](wire.svg)\n\n```mermaid\nflowchart LR\nA --> B\n```\n",
+			"\n![Nearby](neighbor.svg)", true)
+	})
+	t.Run("HTML", func(t *testing.T) {
+		testProtectedImageSnapshot(t, "plan.HTM",
+			`<figure><img src="wire.svg" alt="Panel"><figcaption>Layout</figcaption></figure>`,
+			`<img src="neighbor.svg" alt="Nearby">`, false)
+	})
+}
+
+func testProtectedImageSnapshot(t *testing.T, name, body, neighbor string, markdown bool) {
+	t.Helper()
 	root := workspaceTestPath(t, t.TempDir())
-	path := filepath.Join(root, "plan.md")
+	path := filepath.Join(root, name)
 	image := filepath.Join(root, "wire.svg")
 	workspacePrivateFile(t, image, wireframe)
 	workspacePrivateFile(t, filepath.Join(root, "unused.svg"), strings.Replace(wireframe, "eeddcc", "ccffee", 1))
-	const body = "![Panel](wire.svg)\n\n```mermaid\nflowchart LR\nA --> B\n```\n"
 	workspacePrivateFile(t, path, body)
 	access, users := accessFile(t)
 	cert, certKey := keyPair(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
@@ -114,8 +127,8 @@ func TestProtectedImageSnapshot(t *testing.T) {
 		return v, headers.Get("Doct-Article")
 	}
 	first, key := read("")
-	if first.Markdown != body || !strings.Contains(first.HTML, "data:image/svg+xml;base64,") || !strings.Contains(first.HTML, "<svg") {
-		t.Fatal("missing protected illustration or diagram")
+	if first.Markdown != body || strings.Count(first.HTML, "data:image/svg+xml;base64,") != 1 || markdown != strings.Contains(first.HTML, "<svg") {
+		t.Fatal("missing protected illustration or unexpected diagram")
 	}
 	same, echoed := read("", key)
 	if key == "" || echoed != key || same.HTML != "" || same.Markdown != body || same.Revision != first.Revision || same.Instance != first.Instance {
@@ -135,18 +148,19 @@ func TestProtectedImageSnapshot(t *testing.T) {
 	if plain.Markdown != body || plain.Revision != first.Revision || plain.Instance != first.Instance || plain.HTML != "" {
 		t.Fatal("source view mixed rendered assets with the original snapshot")
 	}
-	if len(first.Artifacts) != 2 || first.Artifacts[0].Image.SHA256 == "" || len(first.Artifacts[1].Elements) == 0 ||
+	if markdown && (len(first.Artifacts) != 2 || first.Artifacts[0].Image.SHA256 == "" || len(first.Artifacts[1].Elements) == 0) ||
+		!markdown && len(first.Artifacts) != 0 ||
 		!reflect.DeepEqual(plain.Artifacts, first.Artifacts) || !reflect.DeepEqual(same.Artifacts, first.Artifacts) {
-		t.Fatal("source or reused article lost available targets")
+		t.Fatal("source or reused article did not preserve available targets")
 	}
 	workspacePrivateFile(t, image, "not an image anymore")
 	workspacePrivateFile(t, filepath.Join(root, "neighbor.svg"), wireframe)
-	workspacePrivateFile(t, path, body+"\n![Nearby](neighbor.svg)")
+	workspacePrivateFile(t, path, body+neighbor)
 	updated, next := read("", key)
 	if next == "" || next == key || updated.Revision == first.Revision || strings.Count(updated.HTML, "data:image/") != 1 || !strings.Contains(updated.HTML, "Nearby") {
 		t.Fatal("refresh reopened the image or disclosed an ungranted neighbor")
 	}
-	workspacePrivateFile(t, path, "![Nearby](neighbor.svg)")
+	workspacePrivateFile(t, path, neighbor)
 	if removed, _ := read("", next); strings.Contains(removed.HTML, "data:image/") {
 		t.Fatal("unreferenced grant survived source update")
 	}

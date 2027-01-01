@@ -98,7 +98,7 @@ func TestImagesRejectWholeInventory(t *testing.T) {
 	for _, name := range []string{"", "img", "img/map.svg", "img/../img/map.svg", "./img/map.svg", "../outside.svg", abs, "//host/path", "https://SECRET.invalid/x", "SECRET-missing", "SECRET.svg", "plan.md"} {
 		rejectImages(t, doc, []string{"img/map.svg", name})
 	}
-	for _, path := range []string{"notes/page.HtMl", "notes/page.HTM", "notes/.doct/reviews/plan.md", "notes/doct/sessions/other/plan.md"} {
+	for _, path := range []string{"notes/.doct/reviews/plan.md", "notes/doct/sessions/other/plan.md"} {
 		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)

@@ -36,6 +36,8 @@ func (img *Image) decodeSVG(data []byte) []byte {
 	var out bytes.Buffer
 	enc := xml.NewEncoder(&out)
 	var stack [maxDepth]string
+	var label strings.Builder
+	var title, desc string
 	pathBudget := 8192
 	depth, count, textBytes := 0, 0, 0
 	for {
@@ -120,6 +122,20 @@ func (img *Image) decodeSVG(data []byte) []byte {
 			if depth == 0 || t.Name.Space != "" || t.Name.Local != parent {
 				return nil
 			}
+			if depth == 2 {
+				switch parent {
+				case "title":
+					if title == "" {
+						title = strings.Join(strings.Fields(label.String()), " ")
+						label.Reset()
+					}
+				case "desc":
+					if desc == "" {
+						desc = strings.Join(strings.Fields(label.String()), " ")
+						label.Reset()
+					}
+				}
+			}
 			depth--
 		case xml.CharData:
 			switch parent {
@@ -127,6 +143,9 @@ func (img *Image) decodeSVG(data []byte) []byte {
 				textBytes += len(t)
 				if textBytes > 64<<10 {
 					return nil
+				}
+				if depth == 2 && (parent == "title" && title == "" || parent == "desc" && desc == "") {
+					label.Write(t)
 				}
 			default:
 				if len(bytes.Trim(data[start:dec.InputOffset()], " \t\n\r")) != 0 {
@@ -143,6 +162,10 @@ func (img *Image) decodeSVG(data []byte) []byte {
 	}
 	if count == 0 || depth != 0 || enc.Close() != nil || out.Len() > 1<<20 {
 		return nil
+	}
+	img.svgAlt = title
+	if title == "" {
+		img.svgAlt = desc
 	}
 	return out.Bytes()
 }

@@ -20,24 +20,23 @@ import (
 // span[data-start], giving their byte offset in the unmodified source.
 func Render(path string, source []byte) string {
 	if !markdown.IsDocument(path) {
-		return renderHTML(source)
+		return renderHTML(source, nil)
 	}
 	return markdown.Render(source)
 }
 
-// Rich adds offline Markdown previews for the browser and reading copies.
-// HTML reviews never gain access to Markdown resources.
+// Rich adds offline previews for the browser and reading copies.
 func Rich(path string, source []byte, images asset.Set) string {
 	if !markdown.IsDocument(path) {
-		return renderHTML(source)
+		return renderHTML(source, &htmlPreviews{images: images})
 	}
 	return markdown.Rich(source, images)
 }
 
-func renderHTML(source []byte) string {
+func renderHTML(source []byte, previews *htmlPreviews) string {
 	var f fragment
 	outline := readOutline(source)
-	for t := range htmlTokens(source, nil) {
+	for t := range htmlTokens(source, nil, previews != nil) {
 		if len(outline.menus) > 0 && t.start >= outline.menus[0].start {
 			if t.start == outline.menus[0].end {
 				outline.menus = outline.menus[1:]
@@ -61,6 +60,10 @@ func renderHTML(source []byte) string {
 		}
 		if t.end {
 			f.end(t.tag)
+		} else if previews != nil && (t.tag == "img" || t.svgEnd != 0) {
+			if !f.tableFrame() {
+				previews.write(&f.out, t, source)
+			}
 		} else {
 			f.start(t, &outline)
 		}
@@ -78,16 +81,22 @@ type htmlToken struct {
 	open  bool
 	menu  bool
 	href  string
+
+	svgEnd int // exclusive end of a complete, unskipped SVG candidate
+	src    string
+	alt    string
+	layout string // fixed doct-owned class, never an author-supplied value
 }
 
 // Use the same token boundaries and exclusions for navigation and rendering.
 // When collecting IDs, even unsupported elements can make a claim ambiguous.
-func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
+func htmlTokens(source []byte, ids map[string]int, visuals bool) iter.Seq[htmlToken] {
 	return func(yield func(htmlToken) bool) {
 		body := bytes.TrimPrefix(source, []byte("\ufeff"))
 		pos := len(source) - len(body)
 		z := html.NewTokenizer(bytes.NewReader(body))
 		skipped := htmlSkip{stack: make([]atom.Atom, 0, 8)}
+		svgStart := -1
 		for {
 			kind := z.Next()
 			// Raw tokens partition the original bytes. Text() would normalize
@@ -109,17 +118,30 @@ func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
 				t.tag = a.String()
 				t.end = kind == html.EndTagToken
 				var annotationHTML bool
-				if attr && !t.end && (ids != nil || a == atom.Details || a == atom.AnnotationXml) {
+				inSkip := len(skipped.stack) != 0
+				visualAttrs := visuals && !inSkip && (a == atom.Img || a == atom.Aside || a == atom.Section || a == atom.Figure)
+				if attr && !t.end && (ids != nil || a == atom.Details || a == atom.AnnotationXml || visualAttrs) {
 					claims := ids
 					// Template contents live in a separate document fragment.
 					if skipped.templateDepth != 0 {
 						claims = nil
 					}
-					annotationHTML = t.attributes(z, claims)
+					annotationHTML = t.attributes(z, claims, visualAttrs)
 				}
-				if len(skipped.stack) != 0 || a == atom.Svg || a == atom.Math || (a == atom.Template && !t.end) {
+				if inSkip || a == atom.Svg || a == atom.Math || (a == atom.Template && !t.end) {
+					// The same skipping state excludes SVG inside hidden HTML
+					// or foreign content and keeps all SVG glyphs unmapped.
+					if visuals && !inSkip && a == atom.Svg && !t.end {
+						svgStart = t.start
+					}
 					skipped.skipTag(z, kind, a, annotationHTML)
-					z.AllowCDATA(foreign(skipped.top()))
+					z.AllowCDATA(skipped.allowCDATA())
+					if svgStart >= 0 && skipped.top() == 0 {
+						if !yield(htmlToken{tag: "svg", start: svgStart, svgEnd: pos}) {
+							return
+						}
+						svgStart = -1
+					}
 					continue
 				}
 				if !t.end {
@@ -141,9 +163,10 @@ func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
 	}
 }
 
-// Read only the authored facts we need. The tokenizer keeps the first
-// attribute of each name, as browsers do. Nothing is copied to the output.
-func (t *htmlToken) attributes(z *html.Tokenizer, ids map[string]int) (annotationHTML bool) {
+// Read only the authored facts we need. For visuals, use the first attribute
+// of each name, as browsers do. No authored markup is copied to the output.
+func (t *htmlToken) attributes(z *html.Tokenizer, ids map[string]int, visuals bool) (annotationHTML bool) {
+	var srcSeen, altSeen, layoutSeen bool
 	for more := true; more; {
 		var key, value []byte
 		key, value, more = z.TagAttr()
@@ -151,6 +174,30 @@ func (t *htmlToken) attributes(z *html.Tokenizer, ids map[string]int) (annotatio
 		case "encoding":
 			if t.tag == "annotation-xml" {
 				annotationHTML = bytes.EqualFold(value, []byte("text/html")) || bytes.EqualFold(value, []byte("application/xhtml+xml"))
+			}
+		case "src":
+			if visuals && t.tag == "img" && !srcSeen {
+				srcSeen = true
+				if len(value) <= 1024 { // longest portable grant name
+					t.src = string(value)
+				}
+			}
+		case "alt":
+			if visuals && t.tag == "img" && !altSeen {
+				altSeen = true
+				t.alt = string(value)
+			}
+		case "data-doct-layout":
+			if visuals && !layoutSeen {
+				layoutSeen = true
+				switch {
+				case t.tag == "aside" && string(value) == "callout":
+					t.layout = "doct-html-callout"
+				case t.tag == "section" && string(value) == "columns":
+					t.layout = "doct-html-columns"
+				case t.tag == "figure" && string(value) == "wide":
+					t.layout = "doct-html-wide"
+				}
 			}
 		case "open":
 			t.open = true
@@ -187,6 +234,13 @@ func (s *htmlSkip) top() atom.Atom {
 		return s.stack[len(s.stack)-1]
 	}
 	return 0
+}
+
+func (s *htmlSkip) allowCDATA() bool {
+	// An integration point itself is still in a foreign namespace. In
+	// particular, a CDATA section in an SVG title can contain apparent tags.
+	n := len(s.stack)
+	return foreign(s.top()) || n >= 2 && foreign(s.stack[n-2])
 }
 
 func (s *htmlSkip) skipTag(z *html.Tokenizer, kind html.TokenType, tag atom.Atom, annotationHTML bool) {
@@ -355,6 +409,11 @@ func (f *fragment) start(t htmlToken, outline *htmlOutline) {
 	if structural {
 		outline.writeTarget(&f.out, t.start)
 	}
+	if t.layout != "" {
+		f.out.WriteString(` class="`)
+		f.out.WriteString(t.layout)
+		f.out.WriteByte('"')
+	}
 	if tag == "details" {
 		f.out.WriteString(` data-doct-disclosure="`)
 		f.out.WriteString(strconv.Itoa(t.start))
@@ -367,6 +426,66 @@ func (f *fragment) start(t htmlToken, outline *htmlOutline) {
 	if tag != "br" && tag != "hr" {
 		f.open = append(f.open, tag)
 	}
+}
+
+const (
+	maxHTMLImageBytes  = 24 << 20 // encoded data URLs, including repeats
+	maxHTMLImagePixels = 64 << 20
+	maxHTMLImages      = 128
+)
+
+type htmlPreviews struct {
+	images                      asset.Set
+	placements, bytes, pixels   int
+	inlineBytes, inlineAttempts int
+}
+
+func (p *htmlPreviews) write(out *strings.Builder, t htmlToken, source []byte) {
+	alt := t.alt
+	var img asset.Image
+	if t.svgEnd != 0 {
+		size := t.svgEnd - t.start
+		// Bound even the attempted validations that produce no preview.
+		if p.inlineAttempts == maxHTMLImages || size > asset.MaxBytes-p.inlineBytes {
+			return
+		}
+		p.inlineAttempts++
+		p.inlineBytes += size
+		// Decode original source bytes, not the tokenizer's mutable buffer.
+		// The asset decoder validates and re-encodes the entire candidate.
+		img, _ = asset.Decode(source[t.start:t.svgEnd])
+		alt = img.SVGAlt()
+	} else if t.src != "" {
+		img = p.images[t.src]
+	}
+
+	url := img.DataURL()
+	pixels := img.Pixels()
+	if url == "" || p.placements == maxHTMLImages || len(url) > maxHTMLImageBytes-p.bytes ||
+		pixels > maxHTMLImagePixels-p.pixels || t.svgEnd == 0 && !asset.ValidPath(t.src) {
+		if alt != "" {
+			out.WriteString(`<span class="doct-html-image-fallback">`)
+			out.WriteString(html.EscapeString(alt))
+			out.WriteString("</span>")
+		}
+		return
+	}
+	p.placements++
+	p.bytes += len(url)
+	p.pixels += pixels
+	if t.svgEnd != 0 && alt == "" {
+		alt = "SVG image"
+	}
+	w, h := img.Dimensions()
+	out.WriteString(`<img class="doct-html-image" src="`)
+	out.WriteString(url)
+	out.WriteString(`" width="`)
+	out.WriteString(strconv.Itoa(w))
+	out.WriteString(`" height="`)
+	out.WriteString(strconv.Itoa(h))
+	out.WriteString(`" alt="`)
+	out.WriteString(html.EscapeString(alt))
+	out.WriteString(`">`)
 }
 
 // HTML also recognizes some references without a semicolon. If the decoder

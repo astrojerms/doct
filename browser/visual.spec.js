@@ -120,6 +120,13 @@ sharingTest('read HTML visuals in a protected workspace and its offline export',
       <aside><p>Record the last write.</p></aside>
     </section>
     <figure data-doct-layout="wide">${illustration}<figcaption>Worker layout</figcaption></figure>
+    <section data-doct-layout="columns">${illustration.replace('Recovery slots', 'Lease signal')}
+      <aside data-doct-layout="callout">
+        <p>Review the worker’s lease before submitting a new write.</p>
+        <p>Check the result against the last recorded checkpoint.</p>
+        <p>Do not reuse the old lease after ownership moves.</p>
+      </aside>
+    </section>
     <img src="neighbor.svg" alt="Adjacent sketch">
     <img src="https://example.invalid/remote-sketch.svg" alt="Remote sketch">`);
   writeFileSync(join(workDir, 'neighbor.svg'), illustration);
@@ -147,7 +154,7 @@ sharingTest('read HTML visuals in a protected workspace and its offline export',
     await expect(article.getByText('Worker layout')).toBeVisible();
     await expect(article.getByText('Adjacent sketch', { exact: true })).toBeVisible();
     await expect(article.getByText('Remote sketch', { exact: true })).toBeVisible();
-    await expect(article.getByRole('img')).toHaveCount(1);
+    await expect(article.getByRole('img')).toHaveCount(2);
     await expect(checkLease).toHaveCSS('border-top-style', 'solid');
     expect((await recordWrite.boundingBox()).y).toBeGreaterThan((await checkLease.boundingBox()).y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
@@ -169,13 +176,20 @@ sharingTest('read HTML visuals in a protected workspace and its offline export',
   await page.goto(copy);
   await inspectPhone();
   await page.setViewportSize({ width: 1240, height: 800 });
-  const section = await article.locator('section').boundingBox();
-  const heading = await article.getByRole('heading', { name: 'Handoff' }).boundingBox();
+  const handoff = page.getByRole('heading', { name: 'Handoff', exact: true });
+  const section = await article.locator('section').filter({ has: handoff }).boundingBox();
+  const heading = await handoff.boundingBox();
   expect(heading.width).toBeCloseTo(section.width, 0);
   const first = await checkLease.boundingBox();
   const last = await recordWrite.boundingBox();
   expect(last.y).toBeCloseTo(first.y, 0);
   expect(last.x).toBeGreaterThan(first.x);
   expect(last.x + last.width).toBeCloseTo(section.x + section.width, 0);
+  const signal = await article.getByRole('img', { name: 'Lease signal' }).boundingBox();
+  const checklist = await article.locator('aside').filter({ hasText: 'Do not reuse the old lease' }).boundingBox();
+  expect(checklist.x).toBeGreaterThan(signal.x);
+  expect(checklist.y).toBeLessThan(signal.y + signal.height);
+  expect(signal.height / signal.width).toBeCloseTo(180 / 640);
+  expect(checklist.height).toBeGreaterThan(signal.height);
   expect(requested.filter(url => url !== copy && !url.startsWith('data:'))).toEqual([]);
 });

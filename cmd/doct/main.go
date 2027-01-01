@@ -149,7 +149,7 @@ const servingHelp = `Serve one local document:
 
 Open the printed URL in a browser. Stop with Ctrl-C. Default loopback HTTP has
 no authentication: use a trusted machine and don't forward the port.
-For Markdown, repeat --asset for each local PNG, JPEG or passive SVG to
+Repeat --asset for each referenced local PNG, JPEG or passive SVG to
 share with readers. Paths are relative to the document, not the working
 directory. Images are loaded at startup; workspace serving has no grants.
 To share one illustration:
@@ -278,7 +278,7 @@ const sharingHelp = `Share local files offline:
 Pack the original source and any assets you name relative to its directory
 (repeat --asset for each file). Unpack into a new directory on Linux or macOS.
 Unpacking does not grant access to images. Name them again with --asset
-when serving, presenting or exporting the Markdown. Export embeds only
+when serving, presenting or exporting the document. Export embeds only
 referenced, granted images in a standalone HTML page. Use new output paths.
 Pack and export omit discussions by default. Adding --with-discussions
 includes current discussion, not recovery data. Quotes and replies may

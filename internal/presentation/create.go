@@ -78,7 +78,7 @@ func Create(path string, input io.Reader, title, author string, temporary bool) 
 	return activate(Prepare(path, input, title, author, temporary))
 }
 
-var errManagedAssets = errors.New("--asset requires a Markdown file presented in place")
+var errManagedAssets = errors.New("--asset requires a file presented in place")
 
 // Prepare holds the serving lease but defers registration until Activate, so
 // a failed listen cannot expose an unfinished presentation in the catalog.
@@ -107,7 +107,7 @@ func (o LaunchOptions) privateRoot() (*boundfs.Root, error) {
 
 func (o LaunchOptions) Prepare(path string, input io.Reader, title, author string, temporary bool) (*Lease, error) {
 	assets := o.Assets
-	if len(assets) != 0 && (path == "" || temporary || !markdown.IsDocument(path)) {
+	if len(assets) != 0 && (path == "" || temporary) {
 		return nil, errManagedAssets
 	}
 	if strings.TrimSpace(title) == "" {

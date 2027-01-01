@@ -16,6 +16,10 @@ const (
 	maxSVG      = 512 << 10
 	maxElements = 2048
 	maxDepth    = 16
+
+	// SVGDescriptionPrefixBytes bounds the prefix needed for fallback metadata.
+	SVGDescriptionPrefixBytes = 32 << 10
+	maxSVGDescriptionText     = 2 << 10
 )
 
 var xmlHeader = regexp.MustCompile(`^version\s*=\s*("1\.0"|'1\.0')(\s+encoding\s*=\s*(?i:"utf-8"|'utf-8'))?(\s+standalone\s*=\s*("yes"|'yes'|"no"|'no'))?\s*$`)
@@ -36,6 +40,8 @@ func (img *Image) decodeSVG(data []byte) []byte {
 	var out bytes.Buffer
 	enc := xml.NewEncoder(&out)
 	var stack [maxDepth]string
+	var label strings.Builder
+	var title, desc string
 	pathBudget := 8192
 	depth, count, textBytes := 0, 0, 0
 	for {
@@ -120,6 +126,20 @@ func (img *Image) decodeSVG(data []byte) []byte {
 			if depth == 0 || t.Name.Space != "" || t.Name.Local != parent {
 				return nil
 			}
+			if depth == 2 {
+				switch parent {
+				case "title":
+					if title == "" {
+						title = strings.Join(strings.Fields(label.String()), " ")
+						label.Reset()
+					}
+				case "desc":
+					if desc == "" {
+						desc = strings.Join(strings.Fields(label.String()), " ")
+						label.Reset()
+					}
+				}
+			}
 			depth--
 		case xml.CharData:
 			switch parent {
@@ -127,6 +147,9 @@ func (img *Image) decodeSVG(data []byte) []byte {
 				textBytes += len(t)
 				if textBytes > 64<<10 {
 					return nil
+				}
+				if depth == 2 && (parent == "title" && title == "" || parent == "desc" && desc == "") {
+					label.Write(t)
 				}
 			default:
 				if len(bytes.Trim(data[start:dec.InputOffset()], " \t\n\r")) != 0 {
@@ -144,7 +167,71 @@ func (img *Image) decodeSVG(data []byte) []byte {
 	if count == 0 || depth != 0 || enc.Close() != nil || out.Len() > 1<<20 {
 		return nil
 	}
+	img.svgAlt = title
+	if title == "" {
+		img.svgAlt = desc
+	}
 	return out.Bytes()
+}
+
+// SVGDescription reads only complete, plain-text root labels in a bounded
+// prefix. It neither validates the drawing nor resolves any resources.
+func SVGDescription(data []byte) string {
+	dec := xml.NewDecoder(bytes.NewReader(data[:min(len(data), SVGDescriptionPrefixBytes)]))
+	var rootNS, labelTag, desc string
+	var label strings.Builder
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return desc
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch depth {
+			case 0:
+				if t.Name.Local != "svg" || t.Name.Space != "" && t.Name.Space != svgNS {
+					return ""
+				}
+				rootNS = t.Name.Space
+			case 1:
+				if t.Name.Space == rootNS && (t.Name.Local == "title" || t.Name.Local == "desc" && desc == "") {
+					labelTag = t.Name.Local
+				}
+			case 2:
+				labelTag = "" // no nested markup in a plain-text label
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+			if depth == 0 {
+				return desc
+			}
+			if depth == 1 {
+				if labelTag != "" {
+					text := strings.Join(strings.Fields(label.String()), " ")
+					if labelTag == "title" && text != "" {
+						return text
+					}
+					if labelTag == "desc" {
+						desc = text
+					}
+				}
+				labelTag = ""
+				label.Reset()
+			}
+		case xml.CharData:
+			if labelTag != "" {
+				if len(t) > maxSVGDescriptionText-label.Len() {
+					labelTag = ""
+				} else {
+					label.Write(t)
+				}
+			}
+		case xml.Directive, xml.ProcInst:
+			return desc
+		}
+	}
 }
 
 func allowedChild(parent, name string) bool {

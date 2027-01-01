@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +20,7 @@ import (
 
 	registry "github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 func protectedPresentationConfig(t *testing.T) PresentationConfig {
@@ -82,7 +85,15 @@ func TestProtectedPresentationEndpoint(t *testing.T) {
 
 func TestProtectedPresentationTLSLaunchAndAuthority(t *testing.T) {
 	config := protectedPresentationConfig(t)
-	lease, err := config.LaunchOptions().Prepare("", strings.NewReader("# Private review"), "", "", true)
+	token := rand.Text() + rand.Text()
+	workspacePrivateFile(t, config.Access, fmt.Sprintf(`{"users":[{"name":"Reader","role":"reader","token":%q}]}`, token))
+	dir := filepath.Dir(config.Access)
+	path := filepath.Join(dir, "report.html")
+	const body = `<h1>Private review</h1><img src="wire.svg" alt="Wireframe">`
+	workspacePrivateFile(t, path, body)
+	workspacePrivateFile(t, filepath.Join(dir, "wire.svg"), wireframe)
+	config.Assets = []string{"wire.svg"}
+	lease, err := config.LaunchOptions().Prepare(path, nil, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +147,16 @@ func TestProtectedPresentationTLSLaunchAndAuthority(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 	for _, tc := range []struct {
-		path, host string
-		status     int
+		path, host, view string
+		authenticated    bool
+		status           int
 	}{
-		{"/", "", http.StatusOK},
-		{"/api/document", "", http.StatusUnauthorized},
-		{"/", "127.0.0.1", http.StatusForbidden},
+		{path: "/", status: http.StatusOK},
+		{path: "/api/document", status: http.StatusUnauthorized},
+		{path: "/", host: "127.0.0.1", status: http.StatusForbidden},
+		{path: "/wire.svg", authenticated: true, status: http.StatusNotFound},
+		{path: "/api/document", authenticated: true, status: http.StatusOK},
+		{path: "/api/document", view: "source", authenticated: true, status: http.StatusOK},
 	} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+tc.path, nil)
 		if err != nil {
@@ -150,13 +165,30 @@ func TestProtectedPresentationTLSLaunchAndAuthority(t *testing.T) {
 		if tc.host != "" {
 			req.Host = tc.host
 		}
+		if tc.authenticated {
+			bearer(req, token)
+		}
+		if tc.view != "" {
+			req.Header.Set("Doct-View", tc.view)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		data, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != tc.status {
-			t.Fatalf("%s as %q: got HTTP %d, want %d", tc.path, req.Host, resp.StatusCode, tc.status)
+		if err != nil || resp.StatusCode != tc.status {
+			t.Fatalf("%s as %q: got HTTP %d, want %d (read error: %v)", tc.path, req.Host, resp.StatusCode, tc.status, err)
+		}
+		if tc.status == http.StatusOK && tc.path == "/api/document" {
+			var view session.View
+			if err := json.Unmarshal(data, &view); err != nil || view.Markdown != body ||
+				(tc.view == "" && strings.Count(view.HTML, "data:image/svg+xml;base64,") != 1) ||
+				(tc.view == "source" && (view.HTML != "" || strings.Contains(string(data), "data:image/"))) {
+				t.Fatalf("wrong %q snapshot: %v, %s", tc.view, err, data)
+			}
+		} else if strings.Contains(string(data), "data:image/") || strings.Contains(string(data), "wire.svg") || strings.Contains(string(data), wireframe) {
+			t.Fatalf("%s disclosed an illustration outside the authenticated article", tc.path)
 		}
 	}
 }

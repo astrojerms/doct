@@ -233,11 +233,10 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		shell := index
 		if s.project != nil {
 			shell = workspaceIndex
-		} else {
-			// A tab can reconnect to a listener with different image grants.
-			// Keep the policy independent of grants, including before login.
-			h.Set("Content-Security-Policy", policy+"; img-src data:")
 		}
+		// The shell can switch documents or reconnect with different grants
+		// without a new navigation. All image previews use generated data URLs.
+		h.Set("Content-Security-Policy", policy+"; img-src data:")
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, shell)
 	case "/style.css":

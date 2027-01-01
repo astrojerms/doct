@@ -189,7 +189,14 @@ Git merge SHALL preserve valid request and response annotations by message ident
 
 ### Requirement: Grant local images for one reading session or export
 
-For a Markdown file, `serve`, in-place `present` and `resume`, and `export --html` SHALL accept repeated `--asset RELATIVE` to share PNG, JPEG and passive SVG images. Resolve only explicitly granted portable regular files beneath the document directory, without following links. Validate all grants before announcing a session or publishing output. Bound file count, total bytes, decoded dimensions, vector complexity and repeated image output.
+For Markdown or HTML, `serve`, in-place `present` and `resume`, and `export --html` SHALL accept repeated `--asset RELATIVE` grants for PNG, JPEG, and passive SVG. Resolve only granted portable regular files beneath the document directory without following links. Check all grants before announcing readiness or publishing. Bound file count, total bytes, decoded dimensions, vector complexity, and repeated output. HTML previews SHALL embed validated images, not author URLs.
+
+#### Scenario: Keep an HTML reading copy self-contained
+
+- **GIVEN** a report with captioned images and one explicitly granted passive local image
+- **WHEN** the author exports the report with that grant and opens only the export offline
+- **THEN** the granted image and captions are visible without network or filesystem requests from the preview
+- **AND** an ungranted reference retains only its description and caption
 
 #### Scenario: Take an editable design to another workspace
 

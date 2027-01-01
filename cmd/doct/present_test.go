@@ -117,7 +117,7 @@ func TestPresentationGrantsFailBeforeInitialization(t *testing.T) {
 		{"present", "-", "--asset", "private.svg", "--temporary"},
 		{"present", "notes.md", "--temporary", "--asset=private.svg"},
 		{"present", "--asset", "private.svg", "notes.md", "--persistent", "--json"},
-		{"present", html, "--asset=private.svg", "--json"},
+		{"present", html, "--asset=private-missing.svg", "--json"},
 		{"present", html, "--temporary", "--asset=private.svg", "--json"},
 	} {
 		rejectPresentationGrant(t, args...)
@@ -148,7 +148,8 @@ func TestResumeGrantsLeaveArchivedPresentationInactive(t *testing.T) {
 		{"temporary stdin", "", true},
 		{"persistent stdin", "", false},
 		{"in-place file with missing image", "notes.md", false},
-		{"in-place HTML with usable image", "notes.HTM", false},
+		{"in-place HTML with missing image", "notes.HTM", false},
+		{"temporary HTML", "notes.HTM", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolatePresentation(t)
@@ -172,17 +173,15 @@ func TestResumeGrantsLeaveArchivedPresentationInactive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.path != "notes.md" {
-				// An otherwise usable file is not a grant for stdin or HTML.
+			if tc.path == "" || tc.temporary {
+				// Even an otherwise usable file next to a managed copy is not a grant.
 				writePresentationSVG(t, filepath.Join(filepath.Dir(l.Path), "private.svg"))
 			}
 			rejectPresentationGrant(t, "resume", "--asset=private.svg", before.ReviewID, "--json")
-			if tc.path == "notes.HTM" {
-				var out bytes.Buffer
-				err := feedback([]string{"feedback", before.ReviewID, "--asset=private.svg", "--json"}, &out)
-				if err == nil || !strings.Contains(err.Error(), "asset") || strings.Contains(err.Error(), "private.svg") || out.Len() != 0 {
-					t.Fatalf("feedback accepted an HTML asset grant: %v, %q", err, out.String())
-				}
+			var out bytes.Buffer
+			err = feedback([]string{"feedback", before.ReviewID, "--asset=private.svg", "--json"}, &out)
+			if err == nil || !strings.Contains(err.Error(), "asset") || strings.Contains(err.Error(), "private.svg") || out.Len() != 0 {
+				t.Fatalf("feedback accepted an invalid grant: %v, %q", err, out.String())
 			}
 			if records, err := presentation.List(); err != nil || len(records) != 1 || records[0] != before {
 				t.Fatalf("failed grant changed the registration: %+v, %v", records, err)
@@ -323,6 +322,14 @@ func TestPresentationInputsAndFailedHandoff(t *testing.T) {
 
 func TestProtectedPresentAndResumeReadiness(t *testing.T) {
 	isolatePresentation(t)
+	if err := os.Mkdir("notes", 0700); err != nil {
+		t.Fatal(err)
+	}
+	const path = "notes/review.HTM"
+	if err := os.WriteFile(path, []byte(`<h1>Notes</h1><img src="wire.svg" alt="Wireframe">`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writePresentationSVG(t, "notes/wire.svg")
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +374,7 @@ func TestProtectedPresentAndResumeReadiness(t *testing.T) {
 		if ready.Event != "review.ready" || !strings.HasPrefix(ready.URL, "https://localhost:") {
 			t.Fatalf("invalid protected readiness: %q", out.String())
 		}
-		for _, forbidden := range []string{`"tui"`, token, "access.json", "cert.pem", "key.pem"} {
+		for _, forbidden := range []string{`"tui"`, token, "access.json", "cert.pem", "key.pem", "wire.svg", "data:image/"} {
 			if strings.Contains(out.String(), forbidden) {
 				t.Fatalf("protected readiness contains %q", forbidden)
 			}
@@ -378,10 +385,29 @@ func TestProtectedPresentAndResumeReadiness(t *testing.T) {
 		}
 		return ready
 	}
-	first := launch(strings.NewReader("# Notes"), "present")
-	resumed := launch(iotest.ErrReader(io.ErrUnexpectedEOF), "resume", first.ReviewID)
-	if resumed.ReviewID != first.ReviewID || resumed.Revision != first.Revision {
+	in := iotest.ErrReader(io.ErrUnexpectedEOF)
+	first := launch(in, "present", path, "--asset", "wire.svg")
+	resumed := launch(in, "resume", first.ReviewID, "--asset=wire.svg")
+	if resumed.ReviewID != first.ReviewID || resumed.DocumentID != first.DocumentID || resumed.Revision != first.Revision {
 		t.Fatalf("resumed wrong review: %v", resumed)
+	}
+	if err := os.Remove("notes/wire.svg"); err != nil {
+		t.Fatal(err)
+	}
+	// A grant isn't durable and is not required to resume.
+	resumed = launch(in, "resume", first.ReviewID)
+	if resumed.Record != first.Record || resumed.Revision != first.Revision {
+		t.Fatalf("grant-free resume changed the binding: %+v", resumed)
+	}
+	writePresentationSVG(t, "notes/wire.svg")
+	var out bytes.Buffer
+	if err := feedback([]string{"feedback", first.ReviewID, "--asset=wire.svg", "--json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var page presentation.Page
+	if err := json.Unmarshal(out.Bytes(), &page); err != nil || page.ReviewID != first.ReviewID ||
+		strings.Contains(out.String(), "wire.svg") || strings.Contains(out.String(), "data:image/") {
+		t.Fatalf("wrong feedback or disclosed grant: %v, %s", err, &out)
 	}
 }
 

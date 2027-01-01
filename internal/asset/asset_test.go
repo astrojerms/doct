@@ -475,6 +475,22 @@ func TestRejectActiveAndMalformedSVG(t *testing.T) {
 	}
 }
 
+func TestSVGDescriptionUsesOnlyCompleteRootLabels(t *testing.T) {
+	for _, tc := range []struct{ name, svg, want string }{
+		{"nested drawing label", `<svg><g><title>Shape</title></g><desc>Overview</desc></svg>`, "Overview"},
+		{"nested label markup", `<svg><title>Mixed <em>content</em></title><desc>Overview</desc></svg>`, "Overview"},
+		{"label beyond prefix", `<svg><!--` + strings.Repeat(" ", SVGDescriptionPrefixBytes) + `--><title>Too far</title></svg>`, ""},
+		{"metadata before large drawing", `<svg><title>Overview</title><!--` + strings.Repeat(" ", SVGDescriptionPrefixBytes) + `--></svg>`, "Overview"},
+		{"oversized label", `<svg><title>` + strings.Repeat("a", maxSVGDescriptionText+1) + `</title><desc>Overview</desc></svg>`, "Overview"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SVGDescription([]byte(tc.svg)); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSVGViewport(t *testing.T) {
 	for _, tc := range []struct {
 		attrs         string

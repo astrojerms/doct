@@ -79,8 +79,8 @@ explicit permission to review an independent `--temporary` source copy
   revision isn't a checkpoint ID. Discussion and deliveries don't roll
   back with the source.
 - `--temporary` with a file creates a fresh managed copy without its
-  discussion. Image grants are only for in-place Markdown, never HTML,
-  managed copies, or stdin. Never copy sensitive source, switch storage
+  discussion. Image grants are only for in-place Markdown or HTML, never
+  managed copies or stdin. Never copy sensitive source, switch storage
   policies, or change the original without explicit permission.
 
 Presenting doesn't record private versions. No session or MCP role grants
@@ -113,10 +113,14 @@ The marked menu provides labels and order, not a second set of controls.
 one marked menu, or no qualifying entry. Ordinary links outside the
 marked menu are passive.
 
-Doct previews a passive document, not a website. Don't include scripts,
-authored CSS, inline SVG, or resources that the preview would need to
-load. HTML supports ordinary passage comments, not structured targets,
-design answers, or image grants.
+Doct previews a passive document, not a website. Don't depend on scripts,
+authored CSS, or remote resources. Use passive inline SVG with a `<title>`
+and a useful figure caption; use basic shapes and paths, generic font names,
+and solid strokes. For local PNG, JPEG, and passive SVG, use an exact
+document-relative `src` with `alt` and pass `--asset RELATIVE` only with
+authorization. Use `data-doct-layout="wide"` on a figure, `"callout"` on an
+aside, or `"columns"` on a section. HTML supports passage comments, not
+structured targets or design answers.
 
 **Live reviewers can read the entire original source**, including content
 not shown in the preview. Don't include private interview notes, identifying

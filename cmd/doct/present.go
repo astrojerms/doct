@@ -35,13 +35,12 @@ Present a local .md, .markdown, .html, or .htm file in place, or use
 --temporary to copy only its source. Omit FILE or use - to read Markdown
 from stdin to EOF into private temporary storage; --persistent keeps that
 copy. Source and review: 16 MiB each. Title and presenter are display
-labels, not the reviewer's identity. HTML is rendered without active
-content or assets.
+labels, not the reviewer's identity. HTML is rendered without active content.
 
-Only for a Markdown file in place, repeat --asset for each PNG, JPEG or
-passive SVG to display, relative to the file's directory. Each command needs
-its own grants. Name images again on resume or feedback to verify regions;
-otherwise regions are unverified. No grants for HTML, stdin, or managed
+For a file presented in place, repeat --asset for each referenced PNG, JPEG
+or passive SVG. Use paths relative to the file's directory. Each command
+needs its own grants: repeat them on resume to show the same images and on
+feedback to verify Markdown image regions. No grants for stdin or managed
 copies, even with --persistent.
 
 Keep present or resume running in the foreground. Open the printed URL or

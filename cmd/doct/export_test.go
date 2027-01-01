@@ -90,6 +90,38 @@ func TestExportImageSelection(t *testing.T) {
 	}
 }
 
+func TestExportHTMLImageSelection(t *testing.T) {
+	isolatePresentation(t)
+	const source = `<figure><img src="shown.svg" alt="Shown"><figcaption>Layout</figcaption></figure>
+<img src="neighbor.svg" alt="Neighbor fallback">`
+	if err := os.WriteFile("report.htm", []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"shown.svg", "neighbor.svg", "unused.svg"} {
+		writePresentationSVG(t, name)
+	}
+	for _, withDiscussions := range []bool{false, true} {
+		output := "plain.html"
+		if withDiscussions {
+			output = "review.html"
+		}
+		args := []string{"export", "report.htm", "--html", "-o", output, "--asset=shown.svg", "--asset=unused.svg"}
+		if withDiscussions {
+			args = append(args, "--with-discussions")
+		}
+		var out bytes.Buffer
+		if err := run(args, &out); err != nil {
+			t.Fatal(err)
+		}
+		page, err := os.ReadFile(output)
+		if err != nil || bytes.Count(page, []byte("data:image/svg+xml;base64,")) != 1 ||
+			!bytes.Contains(page, []byte("Neighbor fallback")) || !bytes.Contains(page, []byte("Layout")) ||
+			bytes.Contains(page, []byte("unused.svg")) {
+			t.Fatalf("%s: expected only the referenced grant and useful fallback (read error: %v)", output, err)
+		}
+	}
+}
+
 func TestExportRejectsUnsafeTargetsAndArguments(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("source.html", []byte("<h1>Original</h1>"), 0600); err != nil {

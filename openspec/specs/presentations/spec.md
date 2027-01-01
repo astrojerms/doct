@@ -216,7 +216,7 @@ On supported local filesystems doct SHALL check the source, adjacent review and 
 
 ### Requirement: Renew image grants on each presentation launch
 
-`present` and `resume` SHALL scope image grants to the current listener and the bound in-place Markdown file's directory. Never save grants or image payloads in the registration or review, include them in readiness output or inherit them on resume. Reject grants for managed copies and HTML. Invalid grants SHALL NOT start a listener or change the presentation's registration.
+`present` and `resume` SHALL scope image grants to the current listener and the bound in-place Markdown or HTML file's directory. Never save grants or image payloads in the registration or review, include them in readiness output or inherit them on resume. Reject grants for managed copies. Invalid grants SHALL NOT start a listener or change the presentation's registration.
 
 #### Scenario: Resume from another directory with a different selection
 
@@ -230,10 +230,12 @@ On supported local filesystems doct SHALL check the source, adjacent review and 
 - **WHEN** a host resumes an archived presentation with a missing image grant or tries to grant an image to a managed presentation
 - **THEN** no ready event is printed, the archive status is unchanged and the host can still resume without grants
 
-#### Scenario: Refuse an otherwise valid image grant for HTML
+#### Scenario: Grant a local image to an HTML presentation
 
-- **WHEN** a host supplies `--asset` on HTML presentation startup or resume, even for an otherwise valid relative image path
-- **THEN** the command exits nonzero without printing readiness, serving the asset, or creating or changing the presentation registration
+- **GIVEN** an HTML report in place that references `img/worker.svg`, a second local image, and a remote image
+- **WHEN** the host presents it over protected HTTPS with only `--asset img/worker.svg`
+- **THEN** an authorized reader sees that validated image and captions, without any request for the authored URLs or transfer of the ungranted image
+- **AND** resuming without grants shows the text descriptions instead of the granted image without changing the review ID or source revision
 
 ### Requirement: Reopen the submitted artifact discussion
 
@@ -473,7 +475,7 @@ The `present --wait` and `resume --wait` streams, `doct feedback` and local `--r
 
 ### Requirement: Review passive HTML with exact passage feedback
 
-HTML presentations SHALL use the passive preview and expose exact source to authorized live readers. Do not run authored code or widgets, apply authored CSS, load authored resources, admit structured HTML targets, or permit HTTP source writes. Retain private queue, explicit send, discussion and finish in both open review clients; protected browser actions follow the signed-in role. CLI and bound MCP SHALL preserve the exact range, quote, revision and thread ID without guessing placement.
+HTML presentations SHALL use the passive preview and expose exact source to authorized live readers. Do not run authored code or widgets, apply authored CSS, fetch external resources, admit structured HTML targets, or permit HTTP source writes. Retain private queue, explicit send, discussion and finish in both open review clients; protected browser actions follow the signed-in role. CLI and bound MCP SHALL preserve the exact range, quote, revision and thread ID without guessing placement.
 
 #### Scenario: Discuss the second occurrence across inline formatting
 
@@ -547,7 +549,7 @@ The protected browser SHALL keep an unacknowledged operation frozen and offer ex
 
 ### Requirement: Navigate passive HTML without changing inline anchors
 
-The live browser SHALL offer Outline for passive HTML and preserve safe section, aside, figure, caption, and native disclosure elements. Author navigation, headings, and disclosure state SHALL NOT identify comment placement or grant access. Doct SHALL continue to render the document without authored code, styles, inline SVG, or external resources.
+The live browser SHALL offer Outline for passive HTML and preserve safe section, aside, figure, caption, and native disclosure elements. Author navigation, headings, and disclosure state SHALL NOT identify comment placement or grant access. Doct SHALL render only validated passive SVG images rather than inline authored SVG markup. It SHALL honor only fixed doct layout options for a wide figure, a callout, or columns that stack on narrow screens, without applying authored CSS.
 
 #### Scenario: Prefer the authored outline and fall back to headings
 
@@ -564,6 +566,13 @@ The live browser SHALL offer Outline for passive HTML and preserve safe section,
 - **THEN** the browser expands its containing disclosures and reveals the exact occurrence
 - **AND** same-revision refreshes preserve disclosure choices without changing the exact source quote, revision, or range of the comment
 - **AND** ambiguous placement after a source edit remains unplaced rather than falling back to an outline entry or another occurrence
+
+#### Scenario: Read an illustrated report without changing source evidence
+
+- **GIVEN** a report with a supported inline SVG, an unsupported inline SVG, and a caption followed by a commentable paragraph
+- **WHEN** a reviewer opens it on a narrow screen
+- **THEN** the supported SVG appears as a responsive passive image, the unsupported diagram does not execute or load, and its caption remains readable
+- **AND** a comment on the following paragraph keeps the original HTML byte range and revision; SVG glyphs are not selectable passage evidence
 
 ### Requirement: Read and comment in a document-first HTML presentation
 

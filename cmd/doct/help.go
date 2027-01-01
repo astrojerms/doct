@@ -400,8 +400,8 @@ var helpTopics = map[string]helpTopic{
 	},
 	"present": {
 		"Present a local .md, .markdown, .html, or .htm file in the foreground (Linux or macOS).\n" +
-			"Omit FILE or use - to read Markdown from stdin to EOF. HTML is passive and\n" +
-			"does not support assets. --asset is only for Markdown served in place.\n" +
+			"Omit FILE or use - to read Markdown from stdin to EOF. HTML is passive.\n" +
+			"Repeat --asset for local images relative to a file presented in place.\n" +
 			"Anyone who can reach the default loopback port can participate; don't forward it.\n" +
 			protectedPresentationHelp + "\n" +
 			"With a file, --temporary saves a private copy of the source, not the original\n" +
@@ -414,8 +414,8 @@ var helpTopics = map[string]helpTopic{
 		"doct present plan.md --temporary --json",
 	},
 	"resume": {
-		presentationID + "Resume foreground serving on Linux or macOS. Only in-place Markdown\n" +
-			"reviews support --asset; repeat grants to verify image regions.\n" +
+		presentationID + "Resume foreground serving on Linux or macOS. Repeat --asset to show\n" +
+			"images in an in-place review; grants are not inherited.\n" +
 			protectedPresentationHelp,
 		"Prints readiness before exit. With --json, the first line is a review.ready\n" +
 			"object. --wait also streams feedback and exits after finish, using one\n" +
@@ -425,7 +425,7 @@ var helpTopics = map[string]helpTopic{
 	"feedback": {
 		presentationID + "Read submitted feedback after the given cursor (initially 0). Poll once by\n" +
 			"default or use --wait; --timeout applies only to a wait. Only in-place\n" +
-			"Markdown reviews support --asset.",
+			"reviews support --asset, which verifies Markdown image regions.",
 		"Prints feedback and a cursor, or one JSON object with --json. Timeout and\n" +
 			"cancellation exit 124 and 130 respectively; neither means finish.",
 		"doct feedback \"$review_id\" --after 0 --json",
@@ -454,7 +454,7 @@ var helpTopics = map[string]helpTopic{
 	},
 	"serve": {
 		"Use a local Markdown or HTML file, not a URL. Repeat --asset for local\n" +
-			"images relative to a Markdown file. Loopback HTTP has no authentication;\n" +
+			"images relative to the document. Loopback HTTP has no authentication;\n" +
 			"don't forward it. Sharing beyond loopback requires HTTPS and a private\n" +
 			"access file. Press Ctrl-C to stop.",
 		"Prints the session URL at startup, then serves in the foreground; no JSON mode.",
@@ -514,8 +514,8 @@ var helpTopics = map[string]helpTopic{
 		"doct unpack plan.doct -o unpacked-plan",
 	},
 	"export": {
-		"Use a local Markdown or HTML file and a new HTML output path. For Markdown,\n" +
-			"repeat --asset for approved images relative to the source. Discussions\n" +
+		"Use a local Markdown or HTML file and a new HTML output path. Repeat\n" +
+			"--asset for approved images relative to the source. Discussions\n" +
 			"are omitted unless you opt in with --with-discussions.",
 		"Writes standalone HTML and prints a receipt; no JSON mode.",
 		"doct export plan.md --html -o plan.html",

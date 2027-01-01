@@ -137,8 +137,8 @@ func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 			t.Fatal("workspace opened as single document")
 		}
 		policy := w.Header().Get("Content-Security-Policy")
-		if !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "img-src") {
-			t.Fatalf("workspace shell should block images: %s", policy)
+		if !strings.Contains(policy, "default-src 'none'") || !strings.HasSuffix(policy, "; img-src data:") || strings.Count(policy, "data:") != 1 {
+			t.Fatalf("workspace shell must allow only data images: %s", policy)
 		}
 	}
 	for _, path := range []string{
@@ -180,6 +180,9 @@ func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 	r := httptest.NewRequest("GET", s.origin+"/d/A/api/document", nil)
 	r.Header.Set("Doct-View", "source")
 	w := request(t, s.site, r, 200)
+	if policy := w.Header().Get("Content-Security-Policy"); !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "img-src") {
+		t.Fatalf("workspace source response should block images: %s", policy)
+	}
 	var plain session.View
 	if err := json.Unmarshal(w.Body.Bytes(), &plain); err != nil || plain.HTML != "" || plain.Markdown != source || plain.Instance != view.Instance || plain.DocumentID != "A" {
 		t.Fatalf("incorrect source-only response: %v", err)

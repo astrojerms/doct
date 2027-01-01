@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
 )
 
 var (
-	ErrStale  = errors.New("discussion changed or action no longer available; inspect again")
-	ErrDenied = errors.New("not authorized to manage this discussion")
+	ErrStale        = errors.New("discussion changed or action no longer available; inspect again")
+	ErrDenied       = errors.New("not authorized to manage this discussion")
+	ErrHTMLArtifact = errors.New("HTML artifact discussion requires an HTML artifact-aware client")
 )
 
 // Access comes from the trusted caller, never from an action or sidecar.
@@ -30,6 +32,18 @@ type Access struct {
 	// Observe reports the actual review binding to the listener, even
 	// when the caller's grant or a write precondition rejects it.
 	Observe func(time.Time, string, error) `json:"-"`
+	// The listener sets this for snapshot and immediate action clients
+	// that haven't opted into HTML artifact evidence.
+	RequireHTMLArtifactFree bool `json:"-"`
+}
+
+// CheckTargetCompatibility is separate from permission checks. Writers
+// check the actual target from the locked review before changing it.
+func (a Access) CheckTargetCompatibility(target artifact.Target) error {
+	if a.RequireHTMLArtifactFree && artifact.IsHTML(target.Artifact.Kind) {
+		return ErrHTMLArtifact
+	}
+	return nil
 }
 
 func (a Access) moderates() bool {
@@ -145,7 +159,7 @@ func (f *File) Controls(t *Thread, a Access) []Control {
 
 // Controls returns thread first, then each message in discussion order.
 func (p Projection) Controls(t *Thread) []Control {
-	if t.Hidden() {
+	if t.Hidden() || p.access.CheckTargetCompatibility(t.Target) != nil {
 		return nil
 	}
 	a := p.access
@@ -190,7 +204,7 @@ func (p Projection) Trash() []Control {
 			continue
 		}
 		h := f.history(t.ID)
-		if h.Saved != nil {
+		if h.Saved != nil && a.CheckTargetCompatibility(h.Saved.Target) == nil {
 			out = append(out, Control{ID: t.ID, Guard: p.threadGuard(t, h), Undo: h.last().ID, Purge: a.Role == ""})
 		}
 	}
@@ -246,8 +260,16 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 			if !a.moderates() {
 				return nil, ErrDenied
 			}
-			if guard != f.Project(a).ThreadGuard(t) {
+			h := f.history(t.ID)
+			if guard != f.Project(a).threadGuard(t, h) {
 				return nil, ErrStale
+			}
+			target := t.Target
+			if h.Saved != nil {
+				target = h.Saved.Target
+			}
+			if err := a.CheckTargetCompatibility(target); err != nil {
+				return nil, err
 			}
 			if err := f.manageThread(t, op, undo); err != nil {
 				return nil, err
@@ -273,6 +295,9 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 			}
 			if guard != messageGuard(scope, f.history(t.ID).last().ID, m, h) {
 				return nil, ErrStale
+			}
+			if err := a.CheckTargetCompatibility(t.Target); err != nil {
+				return nil, err
 			}
 			if err := f.manageMessage(m, op, undo, body, a, own); err != nil {
 				return nil, err

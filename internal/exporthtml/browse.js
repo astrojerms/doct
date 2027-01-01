@@ -197,9 +197,10 @@ function browse() {
   $('#document').onclick = event => {
     const mark = closestArtifact(event.target, selector);
     if (!mark) return;
-    // A whole diagram can also contain zoom buttons, a disclosure and
-    // independently marked source. Let those retain their own behavior.
-    if (event.target.closest('button') || (mark.matches('.document-diagram') && event.target.closest('details'))) return;
+    // Disclosure and zoom controls own their activation, even inside an
+    // annotated object. The rest of an HTML object still opens its discussion.
+    if (event.target.closest(`button, ${nativeSummary}`) ||
+        (mark.matches('.document-diagram') && event.target.closest('details'))) return;
     visit(mark);
   };
   $('#document').onkeydown = event => {

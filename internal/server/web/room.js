@@ -401,9 +401,10 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     departure = {position: readingBookmark(), y: scrollY, focus: document.activeElement};
   }
 
-  function reveal(id) {
+  function reveal(id, {fromSelection = false} = {}) {
+    // A fresh selection supersedes the reading position from opening Comments.
+    if (presentingHTML && (rail.hidden || fromSelection)) rememberDeparture();
     if (rail.hidden) {
-      if (presentingHTML) rememberDeparture();
       rail.hidden = false;
       disclosure(toggle, true, presentingHTML ? 'Comments' : 'Hide threads');
       if (departure && !compact.matches) restoreReading(departure.position);
@@ -491,9 +492,6 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   }
   function discuss({restore = false, navigating = true, range} = {}) {
     const returning = !presentingHTML && (navigating || readingPosition === undefined) && rememberReading();
-    // A new selection while Comments is already open replaces the old
-    // reading destination, without changing an unfinished draft on reopen.
-    if (presentingHTML && range && !rail.hidden) rememberDeparture();
     reveal();
     let target;
     if (!composer.hidden) target = $('#message');

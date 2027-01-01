@@ -338,9 +338,9 @@ func TestRichHTMLUnavailableSVGDescription(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := tc.prefix + tc.svg + `<p>Following caption</p>`
-			previews := &htmlPreviews{inlineBytes: tc.validatedBytes}
+			f := fragment{previews: &htmlPreviews{inlineBytes: tc.validatedBytes}}
 			var fallbacks int
-			visible, _, runs := inspectProjection(t, source, renderHTML([]byte(source), previews), func(n *html.Node) {
+			visible, _, runs := inspectProjection(t, source, f.render([]byte(source), htmlOutline{}), func(n *html.Node) {
 				switch {
 				case n.Data == "span" && slices.Equal(n.Attr, []html.Attribute{{Key: "class", Val: "doct-html-image-fallback"}}):
 					fallbacks++

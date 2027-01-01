@@ -338,6 +338,11 @@ func supportsQuestions(r *http.Request) bool {
 	return len(versions) == 1 && versions[0] == "1"
 }
 
+func supportsHTMLArtifacts(r *http.Request) bool {
+	versions := r.Header.Values(session.HTMLArtifactsHeader)
+	return len(versions) == 1 && versions[0] == "1"
+}
+
 func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
@@ -349,12 +354,13 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		started := time.Now()
 		var v session.View
 		var err error
+		access := b.user.reviewAccess()
+		access.RequireHTMLArtifactFree = !supportsHTMLArtifacts(r)
 		if b.site.presentation != nil {
-			v, err = session.PresentedViewWithAssets(b.store, b.user.reviewAccess(), b.site.presentation.meta, b.site.images)
+			v, err = session.PresentedViewWithAssets(b.store, access, b.site.presentation.meta, b.site.images)
 		} else if b.store != nil {
-			v, err = session.BoundViewAs(b.store, b.user.reviewAccess())
+			v, err = session.BoundViewAs(b.store, access)
 		} else {
-			access := b.user.reviewAccess()
 			access.Observe = b.site.observeReview
 			v, err = session.LocalViewWithAssets(b.site.path, access, b.site.images)
 		}
@@ -371,7 +377,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
 		sourceView := r.Header.Get("Doct-View") == "source"
-		if versions := r.Header.Values(session.HTMLArtifactsHeader); len(versions) == 1 && versions[0] == "1" {
+		if !access.RequireHTMLArtifactFree {
 			w.Header().Set(session.HTMLArtifactsHeader, "1")
 		} else {
 			for i := range v.Threads {
@@ -823,6 +829,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	// Session checks the current grant, review ID and target under the
 	// write lock. Recheck revocation before returning a discussion.
 	a.RequireAnswerFree = !supportsQuestions(r)
+	access.RequireHTMLArtifactFree = !supportsHTMLArtifacts(r)
 	var result session.Result
 	var err error
 	if b.store != nil {
@@ -844,6 +851,8 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
 	case errors.Is(err, review.ErrAnswerThread):
 		fail(w, http.StatusBadRequest, "Doct-Questions: 1 is required for answer discussions")
+	case errors.Is(err, review.ErrHTMLArtifact):
+		fail(w, http.StatusBadRequest, "Doct-HTML-Artifacts: 1 is required for HTML artifact discussions")
 	case errors.Is(err, session.ErrStale):
 		fail(w, http.StatusConflict, "stale revision or discussion: reload the document")
 	case errors.Is(err, session.ErrInvalid):

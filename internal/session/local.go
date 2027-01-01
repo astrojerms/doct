@@ -338,11 +338,15 @@ func applyAs(writer localWriter, path string, a Action, access review.Access, im
 		}
 		var index *artifact.Index
 		if !a.Target.IsZero() {
+			if err := access.CheckTargetCompatibility(a.Target); err != nil {
+				return false, err
+			}
 			index = doc.Artifacts()
 		}
 		t, write, err := a.change(file, doc.Markdown, revision, access, index)
 		if err != nil {
-			if errors.Is(err, review.ErrStale) || errors.Is(err, review.ErrDenied) || errors.Is(err, ErrStale) {
+			if errors.Is(err, review.ErrStale) || errors.Is(err, review.ErrDenied) || errors.Is(err, ErrStale) ||
+				errors.Is(err, review.ErrHTMLArtifact) {
 				return false, err
 			}
 			return false, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -532,6 +536,9 @@ func (a Action) change(file *review.File, source []byte, revision string, access
 		return nil, false, review.ErrStale
 	}
 	if err != nil {
+		return nil, false, err
+	}
+	if err := access.CheckTargetCompatibility(t.Target); err != nil {
 		return nil, false, err
 	}
 	switch a.Op {

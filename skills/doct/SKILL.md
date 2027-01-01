@@ -119,8 +119,7 @@ and a useful figure caption; use basic shapes and paths, generic font names,
 and solid strokes. For local PNG, JPEG, and passive SVG, use an exact
 document-relative `src` with `alt` and pass `--asset RELATIVE` only with
 authorization. Use `data-doct-layout="wide"` on a figure, `"callout"` on an
-aside, or `"columns"` on a section. HTML supports passage comments, not
-structured targets or design answers.
+aside, or `"columns"` on a section. HTML doesn't support design answers.
 
 **Live reviewers can read the entire original source**, including content
 not shown in the preview. Don't include private interview notes, identifying
@@ -164,8 +163,7 @@ placement. These offsets refer to the original HTML bytes, not rendered
 text; inline tags can be part of the quote. Outline entries, ordinary HTML
 IDs, and disclosure state never determine placement or grant access. For whole
 objects, inspect the complete typed target as well as the original evidence.
-HTML has
-no inferred Markdown headings in feedback; section fields can be absent
+HTML has no inferred Markdown headings in feedback; section fields can be absent
 even when the browser has an outline. Never guess a repeated, detached,
 or ambiguous selection. Posting a reply doesn't change the report.
 

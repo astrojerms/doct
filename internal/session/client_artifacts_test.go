@@ -340,6 +340,9 @@ func TestRemoteArtifactIntentCannotBeInferredOrSubstituted(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
+		if !slices.Equal(req.Header.Values(HTMLArtifactsHeader), []string{"1"}) {
+			t.Error("immediate action didn't negotiate HTML artifacts")
+		}
 		var got Action
 		if json.NewDecoder(req.Body).Decode(&got) != nil || got.Target != a.Target || got.ExpectedDocumentID == nil || *got.ExpectedDocumentID != "" || got.Instance != a.Instance || got.Revision != a.Revision || got.Start != nil || got.Quote != "" {
 			t.Error("changed inspected intent")

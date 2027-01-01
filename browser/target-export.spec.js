@@ -34,20 +34,36 @@ test('follow a moved HTML figure inside a disclosure in an offline copy', { tag:
   writeFileSync(file, `<h1>Recovery guide</h1>${original}`);
   const { artifacts: [figure], comment } = review(report);
   comment(figure.target, 'Check the middle slot');
-  const moved = original.replace('Original worker slots', 'Updated worker slots');
+  const moved = '<figure data-doct-artifact="slots"><figcaption>Updated worker slots</figcaption>' +
+    '<details><summary><strong>Slot notes</strong></summary><p>Second slot is reserved.</p></details></figure>';
   writeFileSync(file, `<h1>Recovery guide</h1><details><summary>Worker placement</summary>${moved}</details>`);
   const url = publish(binary, report, info.outputPath('recovery.html'));
   await context.setOffline(true);
   await page.goto(url);
   const card = discussion(page, 'Check the middle slot');
-  const detail = page.locator('#document details');
+  const detail = page.locator('#document details').first();
   await expect(detail).not.toHaveAttribute('open');
   await button(card, 'Show target').press('Enter');
   await expect(detail).toHaveJSProperty('open', true);
   const target = detail.locator('figure.artifact-active');
   await expect(target).toBeFocused();
-  await expect(target).toHaveText('Updated worker slots');
+  const caption = target.locator('figcaption');
+  await expect(caption).toHaveText('Updated worker slots');
   await target.press('Enter');
+  await expect(card).toBeFocused();
+
+  await button(card, 'Show target').press('Enter');
+  const notes = target.locator('details');
+  const summary = notes.locator('summary');
+  await expect(notes).toHaveJSProperty('open', false);
+  await summary.locator('strong').click();
+  await expect(notes.getByText('Second slot is reserved.')).toBeVisible();
+  await expect(card).not.toBeFocused();
+  await summary.press('Space');
+  await expect(notes).toHaveJSProperty('open', false);
+  await expect(summary).toBeFocused();
+
+  await caption.click();
   await expect(card).toBeFocused();
 });
 

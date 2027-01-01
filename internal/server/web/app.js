@@ -630,10 +630,6 @@ function compose(action, {replace, restored, match, range} = {}) {
     }
     if (draft.target) {
       markTargets();
-      if (!compact.matches) {
-        room.reveal();
-        artifacts.reveal({target: draft.target});
-      }
     } else if (draft.op === 'comment') {
       range ??= restored ? restored.range : match ? match.range : getSelection().getRangeAt(0).cloneRange();
       if (restored && range) revealSource(range);
@@ -645,6 +641,10 @@ function compose(action, {replace, restored, match, range} = {}) {
       message.value = currentEdit(view).body;
       selectTarget(draft.parent, draft.id);
     } else if (!draft.private) selectTarget(draft.id);
+    const fromSelection = room.presentingHTML && draft.op === 'comment';
+    const showTarget = draft.target && !compact.matches;
+    if (fromSelection || showTarget) room.reveal(undefined, {fromSelection});
+    if (showTarget) artifacts.reveal({target: draft.target});
     clearSelection();
     updateComposer();
     if (draft.private) presentation.changed();
@@ -1928,7 +1928,7 @@ async function request(path, signal, data, reviewer) {
   }
   if (path.endsWith('/api/document') || path.endsWith('/api/threads')) {
     (options.headers ??= {})['Doct-Questions'] = '1';
-    if (path.endsWith('/api/document')) options.headers['Doct-HTML-Artifacts'] = '1';
+    options.headers['Doct-HTML-Artifacts'] = '1';
   }
   const response = await fetch(path, options);
   // Both refresh and a presentation's pre-send probe read this binding.

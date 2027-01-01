@@ -110,6 +110,8 @@ matching response header before interpreting the inventory. The target has
 `html-code`, with an `id:` key derived from `data-doct-artifact`. Verify the
 inventory against the exact document source. A listener cannot return visible
 HTML object threads as text threads to a client that didn't opt in.
+Send the same header on `/api/threads` writes affecting a whole HTML object,
+including restoring a deleted object thread. Text-only actions don't require it.
 
 **Answer compatibility.** If your client understands design answers, send
 exactly one `Doct-Questions: 1` header on every snapshot GET, including

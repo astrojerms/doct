@@ -277,6 +277,9 @@ func TestProtectedHTMLArtifactReview(t *testing.T) {
 	req.Instance = rv.Instance
 	protectedSubmission(t, s, req, reader, http.StatusForbidden)
 	req.Instance = cv.Instance
+	immediate := browserPost(s, "/api/threads", `{}`, commenter)
+	immediate.Header.Set(session.HTMLArtifactsHeader, "1")
+	request(t, s, immediate, http.StatusForbidden)
 	req.Comments[0].Start--
 	protectedSubmission(t, s, req, commenter, http.StatusBadRequest)
 	req.Comments[0].Start++

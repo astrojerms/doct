@@ -2057,7 +2057,8 @@ test('queue whole HTML objects by touch and keyboard and deliver exact source ov
   for (const [index, selection] of selections.entries()) {
     const action = button(article, `Comment on ${selection.label}`);
     await expect(action).toBeVisible();
-    expect((await action.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    // Firefox can report an exact CSS 44px target as 43.999984px.
+    expect((await action.boundingBox()).height).toBeGreaterThanOrEqual(44 - 1 / 1024);
     if (index === 0) await action.tap();
     else {
       await action.focus();
@@ -2104,6 +2105,41 @@ test('queue whole HTML objects by touch and keyboard and deliver exact source ov
   expect(delivery.comments[3].target).toBeUndefined();
   expect(readFileSync(path, 'utf8')).toBe(content);
 });
+
+for (const [width, finish] of [[360, 'queue'], [1240, 'cancel']]) {
+  test(`${finish} an HTML object comment and return to its control when Comments was already open @journey`, async ({ page, protectedReview }) => {
+    const jo = user('Jo', 'commenter');
+    const spacer = '<p>Record the checkpoint.</p>'.repeat(32);
+    const ready = await protectedReview.start([jo], { content:
+      `<h1>Recovery guide</h1>${spacer}<figure data-doct-artifact="handoff"><figcaption>Lease handoff</figcaption></figure>${spacer}` });
+    await page.setViewportSize({ width, height: 720 });
+    await gotoReview(page, ready.url);
+    await signIn(page, jo);
+    const article = page.getByRole('article', { name: 'Document' });
+    const heading = article.getByRole('heading', { name: 'Recovery guide' });
+    const action = button(article, 'Comment on figure');
+    const rail = page.locator('#threads');
+    await expect(heading).toBeInViewport();
+    await openComments(page);
+    await expect(rail).toBeVisible();
+    const earlier = await page.evaluate(() => scrollY);
+
+    await action.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    expect(await page.evaluate(start => scrollY - start, earlier)).toBeGreaterThan(400);
+    if (finish === 'queue') await action.tap();
+    else await action.press('Enter');
+    await expect(message(page)).toBeFocused();
+    await expect(page.locator('#composer-target')).toContainText('id:handoff');
+    await message(page).fill('Check the whole figure.');
+    if (finish === 'queue') await button(page, 'Queue comment').tap();
+    else await page.locator('#cancel').press('Enter');
+
+    await expect(rail).toBeHidden();
+    await expect(action).toBeFocused();
+    await expect(action).toBeInViewport();
+    await expect(heading).not.toBeInViewport();
+  });
+}
 
 test('show the uniquely moved HTML object to a reader but refuse duplicate and missing claims @journey', async ({ page, protectedReview }) => {
   const { start, next, cli, path } = protectedReview;
